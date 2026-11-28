@@ -299,21 +299,31 @@ export function finalTpTarget(facts = {}, origin, isSell) {
   return (isSell ? target < start - gap : target > start + gap) ? target : swing;
 }
 
+// A take profit nearer to the entry than the stop pays less than it risks (USDCAD H1, 28 Nov 2026: TP1 12 pips
+// away with a 15 pip stop; USDINDEX: 4 against 6), so such a level is not offered as TP1 or TP2. The final swing
+// target is kept whatever its distance. NEAR_TP_FILTER=off offers the near levels again.
+const nearTargetFilterOn = () =>
+  !(typeof process !== "undefined" && String(process.env?.NEAR_TP_FILTER || "on").toLowerCase() === "off");
+
 // [{ price, final }] ordered nearest to farthest, at most `maxIntermediate`
-// key levels plus the final swing target.
-export function buildTargetLadder({ levels = [], origin, isSell, finalTarget = null, maxIntermediate = 2 }) {
+// key levels plus the final swing target. `minDistance` is the stop distance, measured from `entry`.
+export function buildTargetLadder({ levels = [], origin, isSell, finalTarget = null, maxIntermediate = 2, minDistance = null, entry = null }) {
   const start = num(origin);
   if (start === null) return [];
   const gap = start * 0.0003;
   const beyond = levels
     .filter((l) => (isSell ? l < start - gap : l > start + gap))
     .sort((a, b) => (isSell ? b - a : a - b));
+  const from = num(entry) ?? start;
+  const least = nearTargetFilterOn() ? num(minDistance) : null;
+  const farEnough = (l) => least === null || Math.abs(l - from) >= least;
 
   if (finalTarget === null) {
-    return beyond.length ? [{ price: beyond[0], final: false }] : [];
+    // With no swing there is only one target: the first level worth the stop, else the nearest there is.
+    return beyond.length ? [{ price: beyond.find(farEnough) ?? beyond[0], final: false }] : [];
   }
 
-  const between = beyond.filter((l) => Math.abs(l - finalTarget) > gap && (isSell ? l > finalTarget : l < finalTarget));
+  const between = beyond.filter((l) => farEnough(l) && Math.abs(l - finalTarget) > gap && (isSell ? l > finalTarget : l < finalTarget));
   const picks = Math.min(maxIntermediate, between.length);
   const chosen = [];
   for (let k = 1; k <= picks; k++) {
@@ -798,6 +808,8 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
       origin: reference,
       isSell,
       finalTarget: finalTpTarget(facts, reference, isSell),
+      minDistance: slOnRiskSide ? riskDist : null,
+      entry,
     });
     const addTpAdvice = () => {
       if (suggestionLadder.length > 1) {
@@ -1156,17 +1168,6 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     const watchCenter = preTrade && !hasValidatedArea && planned.entry === null ? num(watchLevel) : null;
     const center = planned.entry !== null ? planned.entry : areaCenter !== null ? areaCenter : watchCenter;
     const fromWatch = watchCenter !== null && center === watchCenter;
-    // Take profits: key levels on the way, ending at the main swing.
-    let planLadder = [];
-    if (center !== null) {
-      planLadder = buildTargetLadder({
-        levels: liveLevels,
-        origin: center,
-        isSell,
-        finalTarget: finalTpTarget(facts, center, isSell),
-      });
-    }
-    const planTarget = planLadder.length ? planLadder[planLadder.length - 1].price : null;
     // The stop goes just beyond the nearest key level on the wrong side of the
     // entry, but never inside normal candle noise (at least one average
     // candle away) and never on the Backup entry, which is a separate trade
@@ -1174,6 +1175,20 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     // average candle beyond the entry zone.
     const planStopInfo = center !== null ? planStopFor({ facts, area, center, levels: liveLevels, isSell }) : null;
     const planStop = planStopInfo ? planStopInfo.price : null;
+    // Take profits: key levels on the way, ending at the main swing, none nearer than the stop (the trader's
+    // own stop when one was typed on the risk side).
+    const typedStopRisks = planned.stop !== null && center !== null && (isSell ? planned.stop > center : planned.stop < center);
+    let planLadder = [];
+    if (center !== null) {
+      planLadder = buildTargetLadder({
+        levels: liveLevels,
+        origin: center,
+        isSell,
+        finalTarget: finalTpTarget(facts, center, isSell),
+        minDistance: typedStopRisks ? Math.abs(planned.stop - center) : planStopInfo?.riskDistance ?? null,
+      });
+    }
+    const planTarget = planLadder.length ? planLadder[planLadder.length - 1].price : null;
     // Every backup entry is its own trade, so it gets its own stop (Entry 1's stop above already sits
     // in front of it). Only when the entries come from the review: a typed entry is the trader's plan.
     const sameEntry = center !== null ? center * 0.00005 : 0;

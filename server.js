@@ -7,6 +7,7 @@ import { courseTagUpdates, setCourseAccess, notifyIndicatorRequest, funnelStages
 import { findHoveredCandleMatch, providerFinalClose } from "./chart-endpoint-guard.js";
 import { fetchMarketReferenceReliably, usedBackupData, isDataFault, BACKUP_DATA_NOTE, shouldStopForMissingData, NO_DATA_MESSAGE } from "./market-data-retry.js";
 import { createPriceDataStatus } from "./price-data-status.js";
+import { biasHeadline, noWeaknessLine } from "./review-wording.js";
 import { createAnalysisSlots, normalizeQueueTicket } from "./analysis-slots.js";
 import { attemptLimitsFromEnv, createAttemptLimiter, exemptEmailsFromEnv } from "./attempt-limiter.js";
 import { isMissingStripeCustomer } from "./stripe-customer.js";
@@ -28459,43 +28460,13 @@ function directionDisplay(facts) {
     return "Bullish structure with a strong bearish pullback";
   }
 
-  if (facts.direction === "bearish") {
-    if (facts.transitionState?.bullishRecoveryAfterBreakdown) {
-      return "Bearish structure with a strong bullish recovery";
-    }
-
-    if (facts.breakoutState?.bearishBreakdown) {
-      return facts.breakoutState.extended
-        ? "Bearish after a strong breakdown, with price approaching support"
-        : "Bearish after a strong breakdown";
-    }
-
-    return facts.shortTermCondition === "consolidation"
-      ? "Bearish with short-term consolidation"
-      : facts.shortTermCondition === "pullback"
-      ? "Bearish with a short-term pullback"
-      : "Bearish";
-  }
-
-  if (facts.direction === "bullish") {
-    if (facts.transitionState?.bearishPullbackAfterBreakout) {
-      return "Bullish structure with a strong bearish pullback";
-    }
-
-    if (facts.breakoutState?.bullishBreakout) {
-      return facts.breakoutState.extended
-        ? "Bullish after a strong breakout, with price approaching resistance"
-        : "Bullish after a strong breakout";
-    }
-
-    return facts.shortTermCondition === "consolidation"
-      ? "Bullish with short-term consolidation"
-      : facts.shortTermCondition === "pullback"
-      ? "Bullish with a short-term pullback"
-      : "Bullish";
-  }
-
-  return "Range-bound";
+  // Says what price is doing against the bias; claims no breakout that was not measured (review-wording.js).
+  return biasHeadline({
+    direction: facts.direction,
+    frame: facts.selectorDiagnostics?.fibonacci,
+    price: facts.currentPrice,
+    shortTermCondition: facts.shortTermCondition,
+  }) || "Range-bound";
 }
 
 function controlledScores(facts) {
@@ -29397,7 +29368,11 @@ function buildControlledFeedback({
   if (!finalWeaknesses.length) {
     finalWeaknesses = ["No major weakness found"];
     coachWeaknesses = [
-      "No major weakness found. Keep marking your entry, stop loss and take profit on the chart.",
+      noWeaknessLine({
+        markedOnChart: Boolean(userEvidence.chartMarked || userEvidence.stopShown || userEvidence.targetShown || facts.trade?.visible),
+        typedPlan: ["entry", "stop", "target"].some((key) => Number(facts?.plannedTrade?.[key]) > 0),
+        isPreTrade: !isPostTrade,
+      }),
     ];
   }
 

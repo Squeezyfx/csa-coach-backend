@@ -156,8 +156,9 @@ test("a plan names where the stop loss and take profit would go, and what that r
   };
   const buy = run(buyFacts, { direction: "buy", authoritativeCenter: 1.1052 });
   assert.match(buy.next.exit, /^Stop loss: just below the key low at 1\.10000, with room for the spread\./);
-  assert.match(buy.next.exit, /Take profit: the next key high at 1\.11000\./);
-  assert.match(buy.next.risk, /under 1\.5 times/);
+  // 1.11000 is 48 pips away and the stop 53, so the next key high after it is the take profit
+  assert.match(buy.next.exit, /Take profit: the next key high at 1\.12000\./);
+  assert.doesNotMatch(buy.next.exit, /1\.11000/);
 });
 
 test("a stop beyond a key level sits past it by the spread, and the text says whose numbers the risk uses", () => {
@@ -497,7 +498,9 @@ test("a buy plan ends its take profits at the main swing high", () => {
   const facts = withSwing(planFacts([1.1, 1.1052, 1.1012, 1.1085], "bullish"), 1.09, 1.12);
   const { next } = run(facts, { direction: "buy", authoritativeCenter: 1.1052 });
   assert.match(next.exit, /^Stop loss: just below the key low at 1\.10120, with room for the spread\./);
-  assert.match(next.exit, /Take profits: TP1 1\.10850, final TP 1\.11945 \(just below the main swing high\)\./);
+  // 1.10850 is 33 pips away and the stop 41, so it is not offered
+  assert.match(next.exit, /Take profit: just below the main swing high, at 1\.11945\./);
+  assert.doesNotMatch(next.exit, /1\.10850/);
 });
 
 test("with only the swing beyond the entry, the swing is the single take profit", () => {
@@ -672,7 +675,8 @@ test("the chart's last-price line is not treated as a key level", () => {
     direction: "buy",
     authoritativeCenter: 0.9266,
   });
-  assert.match(buy.next.exit, /Take profits: TP1 0\.93491, final TP 0\.94804/);
+  // 0.93491 is 83 pips away and the stop 170, so only the final target is left
+  assert.match(buy.next.exit, /Take profit: just below the main swing high, at 0\.94804/);
   assert.ok(!buy.next.exit.includes("0.93173"));
 });
 
@@ -888,10 +892,11 @@ test("the risk of a planned stop uses the balance and lot size typed in", () => 
 });
 
 test("a pre-trade plan says when it is cancelled and that it is not a signal", () => {
-  // price (1.1300) is between the entry (1.1310) and the first target (1.12861)
+  // price (1.1300) is between the entry (1.1310) and the first target (1.12185; the level at 1.12861 is
+  // nearer than the 30-pip stop, so it is not a target)
   const result = assess(planned(1.131, 1.134, 1.124, { currentPrice: 1.13 }));
   assert.match(result.next.cancel, /^If a candle closes above 1\.13210, this sell idea is wrong\./);
-  assert.match(result.next.cancel, /Skip it too if price reaches 1\.12861 \(your first take profit\) before your entry fills\./);
+  assert.match(result.next.cancel, /Skip it too if price reaches 1\.12185 \(your first take profit\) before your entry fills\./);
   assert.match(result.next.cancel, /stand aside and wait for a fresh setup\.$/);
   assert.match(result.next.note, /not a signal to trade/);
   const steps = buildPillarNextSteps({ entryPlan: "Wait.", next: result.next });
@@ -967,8 +972,8 @@ test("unfilled boxes are never penalised and a plan without numbers has no plan 
 });
 
 test("the first-target skip rule is left out once price is already past that target", () => {
-  // 2026-10-09 run: a sell planned at 1.12850 with price at 1.12524, below the first target 1.12800
-  const past = assess(planned(1.131, 1.134, 1.124, { currentPrice: 1.1252 }));
+  // 2026-10-09 run: a sell with price already below the first target (here 1.12185)
+  const past = assess(planned(1.131, 1.134, 1.124, { currentPrice: 1.121 }));
   assert.match(past.next.cancel, /^If a candle closes above 1\.13210, this sell idea is wrong\./);
   assert.ok(!/first take profit/.test(past.next.cancel));
   assert.match(past.next.cancel, /Then stand aside and wait for a fresh setup\.$/);
