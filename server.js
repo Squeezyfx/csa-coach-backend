@@ -29110,7 +29110,8 @@ function buildControlledFeedback({
     addStrength(
       "entry",
       `You set the right pair and timeframe (${chartScope}), so this review matches your chart.`,
-      { short: "Pair and timeframe match" }
+      // Not a point about the entry area: XAUUSD H1 read "Entry area: You set the right pair and timeframe".
+      { short: "Pair and timeframe match", noLabel: true }
     );
   }
   // Strengths credit what the TRADER did (marked the framework's area, wrote a

@@ -205,6 +205,21 @@ test("pillar items are ordered, capped per pillar, labelled and de-duplicated", 
   assert.equal(compilePillarItems(items, { withWhy: true })[2], "Exit: X1. Because.");
 });
 
+test("an item that is not about its pillar is listed without the pillar name", () => {
+  const items = [
+    { pillar: "entry", text: "You marked the area.", short: "Your marked area matches", priority: 0 },
+    { pillar: "entry", text: "You set the right pair and timeframe.", short: "Pair and timeframe match", noLabel: true },
+  ];
+  assert.deepEqual(compilePillarItems(items), [
+    "Entry area: You marked the area.",
+    "You set the right pair and timeframe.",
+  ]);
+  assert.deepEqual(compilePillarItems(items, { short: true }), [
+    "Entry area: Your marked area matches",
+    "Pair and timeframe match",
+  ]);
+});
+
 test("next steps give one bullet per pillar", () => {
   const steps = buildPillarNextSteps({
     entryPlan: "Plan.",

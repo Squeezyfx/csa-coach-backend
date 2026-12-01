@@ -1979,7 +1979,8 @@ export function compilePillarItems(
     seen.add(key);
     counts[item.pillar] += 1;
 
-    const label = PILLAR_LABELS[item.pillar];
+    // noLabel: the item sorts with its pillar but is not about it, so no pillar name goes in front.
+    const label = item.noLabel ? "" : PILLAR_LABELS[item.pillar];
     const why = withWhy && !short && item.why ? ` ${item.why}` : "";
     out.push(`${label ? `${label}: ` : ""}${text}${short ? "" : why}`);
     if (out.length >= limit) break;
