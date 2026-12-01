@@ -12,6 +12,8 @@
  */
 
 import { priceDistance } from "./trade-pillars.js";
+import { offsetMsFor } from "./activity-profile.js";
+import { isCryptoSymbol } from "./market-data-matching.js";
 
 export const CLEAN_CHART_VERSION = "1.0.0";
 export const CLEAN_CHART_MAX_CANDLES = 150;
@@ -34,6 +36,33 @@ function decimalsFor(values) {
 
 function timeText(datetime) {
   return String(datetime || "").replace("T", " ").replace(/Z$/, "").slice(0, 16);
+}
+
+const INTRADAY_MINUTES = { M1: 1, M5: 5, M15: 15, M30: 30, H1: 60, H4: 240 };
+const DAY_MS = 86400000;
+
+// Some feeds keep sending nearly flat candles while the market is shut (gold from Twelve Data), which the
+// picture drew as a long flat line the trader's own chart does not have (XAUUSD H1, 28-29 Nov 2026). Only a
+// candle lying wholly between Friday 22:00 and Sunday 21:00 UTC is left out; on D1, one dated Saturday or
+// Sunday. Crypto trades all week. This changes the picture only, never the levels or the review.
+function withoutClosedWeekend(candles, { instrument, timeframe, timezone }) {
+  if (String(process.env.CLEAN_CHART_HIDE_WEEKEND || "on").toLowerCase() === "off") return candles;
+  if (!instrument || isCryptoSymbol(instrument)) return candles;
+  const tf = String(timeframe || "").toUpperCase();
+  const minutes = INTRADAY_MINUTES[tf];
+  if (!minutes && tf !== "D1") return candles;
+  const cache = new Map();
+  return candles.filter((candle) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(String(candle?.datetime || ""));
+    if (!match) return true;
+    const [, year, month, date, hour = "0", minute = "0"] = match;
+    const wall = Date.UTC(Number(year), Number(month) - 1, Number(date), Number(hour), Number(minute));
+    if (!minutes) return ![0, 6].includes(new Date(wall).getUTCDay());
+    const start = wall - offsetMsFor(`${year}-${month}-${date}`, timezone, cache);
+    // Minutes since Friday 22:00 UTC; the market is shut for the next 47 hours (until Sunday 21:00).
+    const sinceClose = (((start - Date.UTC(1970, 0, 2, 22)) % (7 * DAY_MS)) + 7 * DAY_MS) % (7 * DAY_MS) / 60000;
+    return sinceClose + minutes > 47 * 60;
+  });
 }
 
 function sameLevel(a, b, range) {
@@ -59,11 +88,13 @@ export function buildCleanChart({
   entryWord = "Entry",
   showStopDistance = true,
 } = {}) {
-  const primary = Array.isArray(marketReference?.timeframeCandles) ? marketReference.timeframeCandles : [];
+  const open = (candles) =>
+    withoutClosedWeekend(Array.isArray(candles) ? candles : [], { instrument, timeframe, timezone: marketReference?.timezone || "UTC" });
+  const primary = open(marketReference?.timeframeCandles);
   // The analysis window can hold only a few candles: an H1 chart on a Monday morning has just that morning's (GBPUSD H1,
   // 04:52 UTC 23 Nov 2026: four candles, so no picture although there was no entry to draw anyway). The longer same-interval
   // history up to the same cutoff then gives the picture its context. CLEAN_CHART_LONGER_CONTEXT=off turns it off.
-  const longer = Array.isArray(marketReference?.impulseCandles) ? marketReference.impulseCandles : [];
+  const longer = open(marketReference?.impulseCandles);
   const source = primary.length < CLEAN_CHART_MIN_CONTEXT && longer.length > primary.length &&
     String(process.env.CLEAN_CHART_LONGER_CONTEXT || "on").toLowerCase() !== "off"
     ? longer

@@ -20,7 +20,7 @@ const mean = (values) => (values.length ? values.reduce((sum, value) => sum + va
 const pct = (value) => Math.round(value * 100);
 
 // Offset of a timezone from UTC at noon UTC of that date, in ms (0 when the zone is unknown).
-function offsetMsFor(dateKey, timezone, cache) {
+export function offsetMsFor(dateKey, timezone, cache) {
   const key = `${dateKey}|${timezone}`;
   if (cache.has(key)) return cache.get(key);
   let offset = 0;
@@ -129,7 +129,10 @@ export function buildActivityProfile({ candles = [], timeframe = "", timezone = 
   const offsetMinutes = offsetMsFor(last.date, zone, cache) / 60000;
   const lastSession = SESSIONS.find((session) => last.hour >= session.startHour && last.hour < session.endHour) || SESSIONS[0];
   const lastIntensity = sessions.find((session) => session.key === lastSession.key)?.intensity || 0;
-  const hoursToWindow = (bestStart - last.hour + 24) % 24;
+  // Any hour of the window counts as inside it, not only its first. XAUUSD H1, 1 Dec 2026: a review at 15:00
+  // with the window 13:00-16:00 said the busiest hours "start in about 22 hours".
+  const insideWindow = (last.hour - bestStart + 24) % 24 < WINDOW_HOURS;
+  const hoursToWindow = insideWindow ? 0 : (bestStart - last.hour + 24) % 24;
 
   return {
     status: "ok",
@@ -157,6 +160,9 @@ export function buildActivityProfile({ candles = [], timeframe = "", timezone = 
   };
 }
 
+// The times are the market data's (the chart's timezone), which need not be where the trader is, so the zone is named.
+const zoneName = (zone) => (/^(Etc\/)?UTC$/i.test(zone) ? "UTC" : `${zone} time`);
+
 const sign = (value) => (value >= 0 ? `${pct(value)}% above` : `${pct(-value)}% below`);
 
 // The Elite lines: plain words, with the limits said out loud.
@@ -175,7 +181,7 @@ export function describeActivityProfile(profile, { symbol = "this pair", marketC
   );
   const best = profile.bestWindow;
   lines.push(
-    `- Busiest hours: ${best.start} to ${best.end} your time (${profile.timezone}), about ${best.intensity.toFixed(1)} times the average hour.`
+    `- Busiest hours: ${best.start} to ${best.end} ${zoneName(profile.timezone)}, about ${best.intensity.toFixed(1)} times the average hour.`
   );
   lines.push(
     `- Share of a day's movement by session: ${profile.sessions.map((session) => `${session.label} ${pct(session.share)}%`).join(", ")} (times are approximate and based on UTC).`

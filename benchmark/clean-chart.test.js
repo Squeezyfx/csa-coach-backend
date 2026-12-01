@@ -164,3 +164,60 @@ test("a coin's stop tags show dollars, and two identical sizes are shown once", 
   assert.ok(labels.includes("Stop 3 ($0.0051)"), labels.join(" | "));
   assert.ok(!labels.some((label) => /pts|pips|points/.test(label)));
 });
+
+// XAUUSD H1, 1 Dec 2026: the gold feed sends flat candles while the market is shut, drawn as a long flat line.
+// Friday 27 Nov 2026 12:00 UTC to Monday 30 Nov 12:00 UTC, every hour, written in the given offset from UTC.
+function acrossWeekend(offsetHours = 0, stepHours = 1, from = "2026-11-27T12:00:00Z", to = "2026-11-30T12:00:00Z") {
+  const rows = [];
+  for (let t = Date.parse(from); t <= Date.parse(to); t += stepHours * 3600000) {
+    const wall = new Date(t + offsetHours * 3600000).toISOString();
+    rows.push({ datetime: `${wall.slice(0, 10)} ${wall.slice(11, 19)}`, open: 3650, high: 3655, low: 3645, close: 3651 });
+  }
+  return rows;
+}
+const picture = (rows, extra = {}) =>
+  buildCleanChart({ marketReference: { timeframeCandles: rows, ...extra.reference }, instrument: "XAUUSD", timeframe: "H1", ...extra });
+const times = (chart) => chart.candles.map((row) => row[0]);
+
+test("the picture leaves out the candles of a closed weekend", () => {
+  const shown = times(picture(acrossWeekend()));
+  // last candle before the close and first one after the reopen
+  assert.ok(shown.includes("2026-11-27 21:00"));
+  assert.ok(shown.includes("2026-11-29 21:00"));
+  for (const gone of ["2026-11-27 22:00", "2026-11-28 12:00", "2026-11-29 20:00"]) assert.ok(!shown.includes(gone), gone);
+  assert.equal(shown.length, acrossWeekend().length - 47);
+});
+
+test("the weekend is judged in UTC, whatever timezone the data is written in", () => {
+  const lagos = times(picture(acrossWeekend(1), { reference: { timezone: "Africa/Lagos" } }));
+  assert.ok(lagos.includes("2026-11-27 22:00"));
+  assert.ok(!lagos.includes("2026-11-27 23:00"));
+  assert.equal(lagos.length, acrossWeekend().length - 47);
+});
+
+test("a candle that reaches into trading hours stays", () => {
+  const shown = times(picture(acrossWeekend(0, 4, "2026-11-26T00:00:00Z", "2026-12-01T00:00:00Z"), { timeframe: "H4" }));
+  // 20:00 Friday and 20:00 Sunday each include an hour of trading
+  assert.ok(shown.includes("2026-11-27 20:00"));
+  assert.ok(shown.includes("2026-11-29 20:00"));
+  assert.ok(!shown.includes("2026-11-28 00:00"));
+});
+
+test("a daily picture has no Saturday or Sunday candle", () => {
+  const rows = [];
+  for (let day = 10; day <= 30; day += 1) rows.push({ datetime: `2026-11-${day}`, open: 3650, high: 3660, low: 3640, close: 3652 });
+  const shown = times(picture(rows, { timeframe: "D1" }));
+  assert.ok(!shown.includes("2026-11-28") && !shown.includes("2026-11-29"));
+  assert.ok(shown.includes("2026-11-27") && shown.includes("2026-11-30"));
+});
+
+test("crypto keeps its weekend, and the switch brings it back for everything else", () => {
+  const rows = acrossWeekend();
+  assert.equal(picture(rows, { instrument: "BTCUSD" }).candles.length, rows.length);
+  process.env.CLEAN_CHART_HIDE_WEEKEND = "off";
+  try {
+    assert.equal(picture(rows).candles.length, rows.length);
+  } finally {
+    delete process.env.CLEAN_CHART_HIDE_WEEKEND;
+  }
+});

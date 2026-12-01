@@ -100,17 +100,31 @@ test("an unknown timezone falls back to UTC instead of failing", () => {
   assert.equal(result.status, "ok");
 });
 
-test("the Elite lines are plain words, name the user's time and say it is not a signal", () => {
+test("the Elite lines are plain words, name the timezone and say it is not a signal", () => {
   const lines = describeActivityProfile(profile(), { symbol: "GBPUSD" });
   const text = lines.join("\n");
   assert.match(text, /Busiest days for GBPUSD \(last 23 trading days\): Wednesday \(\d+% above an average day\)/);
   assert.match(text, /Quietest: Monday \(\d+% below\)/);
-  assert.match(text, /Busiest hours: 14:00 to 17:00 your time \(Africa\/Lagos\)/);
+  assert.match(text, /Busiest hours: 14:00 to 17:00 Africa\/Lagos time,/);
+  assert.doesNotMatch(text, /your time/);
   assert.match(text, /London and New York overlap \d+%/);
   assert.match(text, /This review is set at Thursday 06:00 \(Asia, [\d.]+ times the average hour\)\. The busiest hours start in about 8 hours\./);
   assert.match(text, /not a signal/);
   assert.match(describeActivityProfile({ status: "not_applicable", reason: "It needs an hourly or lower chart." }).join(" "), /Not available for this chart\. It needs an hourly or lower chart\./);
   assert.match(describeActivityProfile(null).join(" "), /Not available for this chart\./);
+});
+
+test("every hour of the busiest window counts as inside it, and the next one counts down again", () => {
+  const at = (utcHour) =>
+    buildActivityProfile({ candles: candles({ stopAt: `2026-11-05T${utcHour}:00:00Z` }), timeframe: "H1", timezone: "UTC" });
+  // the window is 13:00-16:00 UTC
+  for (const hour of ["13", "14", "15"]) assert.equal(at(hour).reviewMoment.hoursToBestWindow, 0, hour);
+  assert.equal(at("12").reviewMoment.hoursToBestWindow, 1);
+  assert.equal(at("16").reviewMoment.hoursToBestWindow, 21);
+  const text = describeActivityProfile(at("15"), { symbol: "XAUUSD" }).join(" ");
+  assert.match(text, /inside the busiest hours/);
+  assert.doesNotMatch(text, /start in about/);
+  assert.match(describeActivityProfile({ ...at("15"), timezone: "Etc/UTC" }).join(" "), / UTC, about/);
 });
 
 test("a closed market gets no countdown to the busiest hours", () => {
