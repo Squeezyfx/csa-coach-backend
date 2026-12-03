@@ -89,7 +89,7 @@ import { buildChartOverlay } from "./chart-overlay.js";
 import { buildCleanChart } from "./clean-chart.js";
 import { buildActivityProfile, describeActivityProfile } from "./activity-profile.js";
 import { entryWordForDirection, relabelEntriesDeep, relabelCustomerText } from "./entry-labels.js";
-import { liveClockDate, parseChartTimezoneLabel, alignCutoffToChartTimezone, staleClockCutoff, isFreshChartClock, rescueFutureChartDate, weekendReviewDate, closedWeekendFriday, weekendClockRule, matchesWeekClose, inferChartTimezoneFromLiveClock, liveCandleOpenTime, firstCandleOfDayGap, timezoneOffsetMinutesAt, liveClockConfirmsDate, correctChartDateYear } from "./chart-timezone.js";
+import { liveClockDate, parseChartTimezoneLabel, alignCutoffToChartTimezone, staleClockCutoff, isFreshChartClock, rescueFutureChartDate, weekendReviewDate, closedWeekendFriday, weekendClockRule, matchesWeekClose, inferChartTimezoneFromLiveClock, liveCandleOpenTime, firstCandleOfDayGap, timezoneOffsetMinutesAt, dateBeforeFutureClock, liveClockConfirmsDate, correctChartDateYear } from "./chart-timezone.js";
 import { chartPriceFarFromFeed, pageDataMatchStatus, correctPriceSlipAgainstLiveCandle, sameInstrumentFromFeed } from "./feed-price-guard.js";
 import { assessTradePillars, compilePillarItems, buildPillarNextSteps, detectEntryTrigger, scoreFromSignals, scoreFromPlan, averageCandleRange } from "./trade-pillars.js";
 import { annotateMatchedLines, matchLinesToCompletedExtremes, lineSitsOnPeriodExtreme, lineReadsFromCandidateList, drawnLineEntryCredit, drawnLevelLines, sortDrawnLines, drawnLinesStrength, drawnLinesNotEntry, lineMarksArea, lineMatchTolerance, markChartFromFrameworkLines, markLinesOnAreas, markedAreasStrength, markedEntryNumbers, markedEntryStrength, matchedFrameworkAreas, creditedLinePrices, drawnLineCandidatesFromReads, withoutReplacedPeriodCandidates, requireLineEvidenceForMarked, supersedingDrawnLine, withoutAxisTickReads, withoutCreditedLineReferences } from "./marked-lines.js";
@@ -32399,6 +32399,36 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             dateFromLiveClock: true,
           };
         }
+      }
+    }
+
+    // DATE BEFORE A FUTURE CLOCK. The date read plus the chart's printed clock lies ahead of now, so the screenshot
+    // was taken at that time the day before; the clock cutoff below then stops the data there instead of letting
+    // later candles in (see dateBeforeFutureClock). DATE_BEFORE_FUTURE_CLOCK=off turns it off.
+    if (String(process.env.DATE_BEFORE_FUTURE_CLOCK || "on").toLowerCase() !== "off" && normalizedRequestedCutoffMode === "final_visible") {
+      const earlier = dateBeforeFutureClock({
+        chartDetection,
+        chartTimezone: chartDetection?.chartTimezone,
+        nowMs: Date.now(),
+        deviceOffsetMinutes: timezoneOffsetMinutesAt(resolvedTimezone, Date.now()),
+        tradesOnWeekends: isCryptoSymbol(normalizedSymbol || ""),
+      });
+      if (earlier) {
+        console.log("[chart-date] the chart's clock has not happened yet on that date, so the day before is used:", {
+          readDate: earlier.readDate,
+          usedInstead: earlier.date,
+          chartClock: earlier.clock,
+          chartTimezone: chartDetection?.chartTimezone || null,
+        });
+        chartDetection = {
+          ...chartDetection,
+          latestVisibleDate: earlier.date,
+          latestVisibleTime: null,
+          latestVisibleTimeConfidence: "low",
+          dateConfidence: "medium",
+          latestVisibleDateEvidence: "day_before_future_clock",
+          dateReadByChartReader: earlier.readDate,
+        };
       }
     }
 
