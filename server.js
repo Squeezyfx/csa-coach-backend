@@ -24657,6 +24657,7 @@ function getHistoricalCutoffState({
   selectedDate = "",
   chartDetection = {},
   marketReference = {},
+  firstHourRolledBack = false,
 }) {
   const latestVisibleDate =
     normalizeDateOnlyValue(chartDetection?.latestVisibleDate) ||
@@ -24664,7 +24665,9 @@ function getHistoricalCutoffState({
     null;
 
   const selectedDateOnly = normalizeDateOnlyValue(selectedDate);
-  const active = isSelectedDateBeforeVisibleEnd({
+  // In the first hour of a day a live review is cut back to the end of yesterday, so its date is a day behind
+  // the chart's. That is not a review of an earlier date.
+  const active = !firstHourRolledBack && isSelectedDateBeforeVisibleEnd({
     selectedDate: selectedDateOnly,
     latestVisibleDate,
   });
@@ -26666,6 +26669,7 @@ function buildValidatedAnalysisFacts({
   submittedNotes = "",
   riskInputs = null,
   plannedTrade = null,
+  firstHourRolledBack = false,
 }) {
   const fallbackPreferredArea =
     visualReview?.preferredEntryArea &&
@@ -26678,6 +26682,7 @@ function buildValidatedAnalysisFacts({
     selectedDate,
     chartDetection,
     marketReference,
+    firstHourRolledBack,
   });
 
   const verifiedMarketDirection =
@@ -27462,8 +27467,9 @@ function buildValidatedAnalysisFacts({
   // The start of a trading week (Sunday-evening open or Monday): no day of the week has
   // finished, so the bias and entry areas are not clear yet. A chart that ends at the weekly
   // close is still reviewed, with a note to check it again after the market reopens.
+  // After a first-hour cut-back the day before has finished, so neither week note applies.
   const weekPosition =
-    finalVisibleMode && !historicalCutoff?.active
+    finalVisibleMode && !historicalCutoff?.active && !firstHourRolledBack
       ? {
           timeframe,
           resolvedDate:
@@ -28430,7 +28436,10 @@ function applyDeterministicEntryPlanToVisualReview({
 
 
 function directionDisplay(facts) {
+  // An earlier date's phrase comes from a separate check, so it is used only when it agrees with the
+  // direction the entries follow (EURUSD H1, 9 Dec 2026: a bearish breakdown headline over a buy plan).
   if (
+    facts.direction === "bearish" &&
     facts.historicalCutoff?.active &&
     facts.historicalPhase?.phase === "bearish_breakdown"
   ) {
@@ -28438,6 +28447,7 @@ function directionDisplay(facts) {
   }
 
   if (
+    facts.direction === "bearish" &&
     facts.historicalCutoff?.active &&
     facts.historicalPhase?.phase ===
       "bullish_recovery_after_bearish_breakdown"
@@ -28446,6 +28456,7 @@ function directionDisplay(facts) {
   }
 
   if (
+    facts.direction === "bullish" &&
     facts.historicalCutoff?.active &&
     facts.historicalPhase?.phase === "bullish_breakout"
   ) {
@@ -28453,6 +28464,7 @@ function directionDisplay(facts) {
   }
 
   if (
+    facts.direction === "bullish" &&
     facts.historicalCutoff?.active &&
     facts.historicalPhase?.phase ===
       "bearish_pullback_after_bullish_breakout"
@@ -34773,6 +34785,10 @@ ${(visualReview?.strategyMissingInformation || []).length
       submittedNotes,
       riskInputs: submittedRiskInputs,
       plannedTrade: submittedPlannedTrade,
+      // FIRST_HOUR_IS_LIVE=off turns this off.
+      firstHourRolledBack:
+        chartCutoff.mode === "final_visible" && Boolean(chartCutoff.firstHourRolledBackFrom) &&
+        String(process.env.FIRST_HOUR_IS_LIVE || "on").toLowerCase() !== "off",
     });
 
     // Replace any model-suggested entry areas with the deterministic CSA
