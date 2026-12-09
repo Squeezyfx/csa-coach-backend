@@ -198,6 +198,32 @@ export function liveClockConfirmsDate(args = {}) {
   return liveClockDate({ ...args, confirmed: true });
 }
 
+// A screenshot's clock cannot be later than now. When the date read plus the printed clock is still ahead of the
+// server, the screenshot was taken at that clock time on an EARLIER day, so the day before is used (EURUSD H1:
+// ending Wed 2 Dec 2026 23:53, run again at 03:50 on Thursday and read as the 3rd from the axis, which pulled in
+// three hours of later candles and changed the entries). The future-date guard cannot see this: it compares the
+// date at the last candle's time, usually unread, so at 00:00. Needs a printed timezone and a clock with seconds
+// (the chart's own clock, not an axis time label), and the clock must be ahead in the device's timezone too, in
+// case the printed one was misread. An explicit date is never replaced. A Sunday is only used from 21:00 UTC,
+// when session markets have reopened. Returns { date, readDate, clock } or null.
+export function dateBeforeFutureClock({ chartDetection, chartTimezone, nowMs, deviceOffsetMinutes = null, tradesOnWeekends = false, graceMinutes = 10 } = {}) {
+  const chart = parseChartTimezoneLabel(chartTimezone);
+  const clock = /^([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$/.exec(String(chartDetection?.chartClock || "").trim());
+  const readDate = String(chartDetection?.latestVisibleDate || "").trim();
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(readDate);
+  if (!chart || !clock || !parts || !Number.isFinite(nowMs)) return null;
+  if (EXPLICIT_DATE_EVIDENCE.includes(String(chartDetection?.latestVisibleDateEvidence || ""))) return null;
+  const offset = Number.isFinite(deviceOffsetMinutes) ? Math.max(chart.offsetMinutes, deviceOffsetMinutes) : chart.offsetMinutes;
+  const wall = Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]), Number(clock[1]), Number(clock[2]), Number(clock[3]));
+  if (wall - offset * 60000 <= nowMs + graceMinutes * 60000) return null;
+  const before = wall - DAY_MS;
+  // Still ahead a day earlier: the date is further out than this rule explains.
+  if (before - offset * 60000 > nowMs + graceMinutes * 60000) return null;
+  const midnight = before - (before % DAY_MS);
+  if (!tradesOnWeekends && new Date(midnight).getUTCDay() === 0 && before - chart.offsetMinutes * 60000 < midnight + 21 * 3600000) return null;
+  return { date: isoDate(before), readDate, clock: clock[0] };
+}
+
 // True when the chart's printed clock (not the last candle's time) matches the server's own clock in the chart's
 // timezone: the screenshot was taken minutes ago, on today or a day either side of midnight.
 function printedClockMatchesNow({ chartDetection, chartTimezone, nowMs, freshMinutes = 45, futureMinutes = 10 } = {}) {
