@@ -36,6 +36,7 @@ import { visibleOhlcFromDetection, ohlcAligned, findOhlcAlignedCandle, pickAlign
 import { periodCompleteAtCutoff } from "./period-completion.js";
 import { buildDateCheck, describeDateCheck } from "./date-check.js";
 import { isPrintedAxisTick } from "./axis-ticks.js";
+import { dropImplausibleLines } from "./implausible-lines.js";
 import { resolveFrameworkBias, calendarMapping, newWeekWithoutCompletedDay, marketClosedForWeek, markIntradayOrder } from "./framework-calendar.js";
 import { analyzeFramework, evaluateFrameworkCandidate, selectFrameworkEntries } from "./shared-analysis-engine.js";
 import express from "express";
@@ -34551,6 +34552,22 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
         visualReview,
         priceMap: dedicatedFrameworkPriceMap,
       });
+
+    // Lines read from a picture too small to read are far from the market (EURUSD H1, 9 Dec 2026: 1.03 and
+    // 1.0265 with the pair at 1.0866) and must not reach the review. IMPLAUSIBLE_LINES=off restores the old behavior.
+    if (String(process.env.IMPLAUSIBLE_LINES || "on").trim().toLowerCase() !== "off") {
+      const marketCandles = (Array.isArray(marketReference?.timeframeCandles) ? marketReference.timeframeCandles : [])
+        .filter((candle) => candle?.datetime && Number(candle?.close) > 0)
+        .sort((a, b) => String(a.datetime).localeCompare(String(b.datetime)));
+      const farLines = dropImplausibleLines(visualReview, {
+        marketPrice: marketCandles.at(-1)?.close,
+        atr: averageTrueRange(marketCandles, 14),
+      });
+      if (farLines.dropped.length) {
+        console.log("[far-line] ignored lines far from the market price: " + JSON.stringify(farLines.dropped));
+        visualReview = farLines.visualReview;
+      }
+    }
 
     // The dedicated line reader is intentionally independent of the trading
     // analysis pass. Feed its exact, colour-confirmed lines back into the
