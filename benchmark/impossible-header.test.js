@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dropImpossibleHeader } from "../candle-alignment.js";
+import { dropImpossibleHeader, replaceMisreadClose } from "../candle-alignment.js";
 import { assessChartDataMatch } from "../market-data-matching.js";
 
 // GBPUSD H1, 10 Dec 2026: the reader's low (1.30397) sat above its close (1.30395).
@@ -48,9 +48,48 @@ test("a possible header is left exactly as read", () => {
 test("a high below the close is caught too", () => {
   assert.ok(dropImpossibleHeader({ ...misread, latestVisibleHigh: 1.3039, latestVisibleLow: 1.30357 }).dropped);
 });
+// The staging re-run of the same screenshot read the close and the price label as 1.30795 (really 1.30395).
+const wrongClose = {
+  ...misread, latestVisiblePrice: 1.30795, latestVisibleClose: 1.30795,
+  latestVisibleHigh: 1.30455, latestVisibleLow: 1.30357,
+};
+const fix = (read, options = {}) => replaceMisreadClose({
+  detection: dropImpossibleHeader(read).detection, alignmentCandle: live, candles: [live], tolerance: 0.00027, ...options,
+});
+
+test("a misread close is replaced by the market price when open, high and low match", () => {
+  const detection = fix(wrongClose);
+  assert.equal(detection.latestVisiblePrice, 1.30394);
+  assert.equal(detection.latestVisibleClose, 1.30394);
+  assert.equal(detection.latestVisibleHigh, 1.30455);
+  assert.equal(detection.latestVisibleLow, 1.30357);
+  assert.deepEqual(detection.misreadCloseReplaced, { read: 1.30795, used: 1.30394, candle: live.datetime });
+  // The same result as a correct read of this chart (its last candle is still forming).
+  const correct = { ...wrongClose, latestVisiblePrice: 1.30395, latestVisibleClose: 1.30395 };
+  assert.equal(match(detection).status, match(correct).status);
+  assert.equal(match(detection).status, "partial_reference");
+});
+test("it works from the candle list when there is no separate live candle", () => {
+  const older = { datetime: "2026-12-10 00:00:00", open: 1.305, high: 1.3051, low: 1.304, close: 1.3043 };
+  assert.equal(fix(wrongClose, { alignmentCandle: null, candles: [live, older] }).latestVisiblePrice, 1.30394);
+});
+test("the close is left alone when the market candle does not match the header", () => {
+  assert.equal(fix(wrongClose, { alignmentCandle: { ...live, high: 1.3079 }, candles: [] }), null);
+  assert.equal(fix(wrongClose, { alignmentCandle: null, candles: [] }), null);
+});
+test("when the low was the misread value, the close is left alone", () => {
+  assert.equal(fix(misread), null);
+});
+test("a header that was never impossible is not touched", () => {
+  assert.equal(fix({ ...wrongClose, latestVisiblePrice: 1.30395, latestVisibleClose: 1.30395 }), null);
+});
+
 test("the server blanks the header before it is compared with market data", () => {
   const server = readFileSync(new URL("../server.js", import.meta.url), "utf8");
   const at = server.indexOf("dropImpossibleHeader(chartDetection)");
   assert.ok(at > 0);
   assert.ok(at < server.indexOf("chartDataMatch = assessChartDataMatch({"));
+  const replaced = server.indexOf("replaceMisreadClose({", at);
+  assert.ok(replaced > at && replaced < server.indexOf("chartDataMatch = assessChartDataMatch({"));
+  assert.match(server, /process\.env\.MISREAD_CLOSE/);
 });
