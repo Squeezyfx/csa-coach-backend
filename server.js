@@ -37,6 +37,7 @@ import { periodCompleteAtCutoff } from "./period-completion.js";
 import { buildDateCheck, describeDateCheck } from "./date-check.js";
 import { isPrintedAxisTick } from "./axis-ticks.js";
 import { dropImplausibleLines } from "./implausible-lines.js";
+import { findWickSweeps, wickThatSpent } from "./wick-sweep.js";
 import { resolveFrameworkBias, calendarMapping, newWeekWithoutCompletedDay, marketClosedForWeek, markIntradayOrder } from "./framework-calendar.js";
 import { analyzeFramework, evaluateFrameworkCandidate, selectFrameworkEntries } from "./shared-analysis-engine.js";
 import express from "express";
@@ -21284,6 +21285,8 @@ function buildPeriodInventoryStructuralCandidates({
   // zone fail it (0 = rule off). See hasSupplyDemandFailed.
   executionCandles = [],
   zoneFailureCloses = 0,
+  // Drop areas that a one-candle run to the far end of the week has gone through (wick-sweep.js).
+  wickSweep = false,
 } = {}) {
   // Independently verified per-period high/low (passed its own integrity
   // audit - see completedPeriodReferences) is strictly more trustworthy than
@@ -21359,11 +21362,38 @@ function buildPeriodInventoryStructuralCandidates({
   );
 
   const failedZoneCandidates = [];
+  const sweeps =
+    wickSweep && ["M1", "M5", "M15", "M30", "H1"].includes(String(timeframe).toUpperCase())
+      ? findWickSweeps({ direction, candles: executionCandles, periods: normalizedPeriods })
+      : [];
+  const spentCandidates = [];
   const periodCandidates = frameworkAreas.map((area) => {
     const price = asPositiveNumber(area?.price);
     const originalType = String(area?.type || "").toLowerCase();
     const periodLabel = String(area?.period || area?.day || "");
     const periodIndex = periodIndexByLabel.get(periodLabel) ?? -1;
+    const spentBy = sweeps.length && price !== null && periodIndex >= 0
+      ? wickThatSpent({
+          direction,
+          price,
+          formedDate: normalizePeriodDateForCompare(periods[periodIndex]?.date ?? periods[periodIndex]?.key ?? ""),
+          sweeps,
+        })
+      : null;
+    if (spentBy) {
+      spentCandidates.push({
+        price,
+        zoneLow: price,
+        zoneHigh: price,
+        areaType: originalType,
+        originalType,
+        sourcePeriod: periodLabel,
+        provenanceVerified: false,
+        requiresReview: false,
+        rejectionReason: `spent: the ${spentBy.datetime} candle ran through it to the far end of the week`,
+      });
+      return null;
+    }
     // A supply or demand zone that price has closed beyond (zoneFailureCloses closes in a row on
     // the chart timeframe) is spent: it is dropped here, never used and never converted into
     // support/resistance. True support/resistance keeps its own conversion memory below.
@@ -21464,6 +21494,11 @@ function buildPeriodInventoryStructuralCandidates({
   if (failedZoneCandidates.length) {
     console.log("[zone-failed] dropped failed supply/demand zones: " + JSON.stringify(
       failedZoneCandidates.map((zone) => ({ period: zone.sourcePeriod, type: zone.areaType, price: zone.price, why: zone.rejectionReason }))
+    ));
+  }
+  if (spentCandidates.length) {
+    console.log("[wick-sweep] dropped areas a one-candle run went through: " + JSON.stringify(
+      spentCandidates.map((item) => ({ period: item.sourcePeriod, type: item.areaType, price: item.price, why: item.rejectionReason }))
     ));
   }
   const rejectedPeriodCandidates = [];
@@ -21691,9 +21726,20 @@ function buildPeriodInventoryStructuralCandidates({
     return false;
   });
 
+  // A drawn line or chart-read zone sitting on a spent area is that same area (within 0.05% of price, and
+  // nearer to it than to any area still standing).
+  const standingPrices = filteredPeriodCandidates.map((candidate) => Number(candidate?.price));
+  const onSpentArea = (candidate) => {
+    const price = Number(candidate?.price);
+    const nearest = (prices) => Math.min(Infinity, ...prices.map((other) => Math.abs(other - price)));
+    const spentGap = nearest(spentCandidates.map((item) => item.price));
+    return spentGap <= price * 0.0005 && spentGap < nearest(standingPrices);
+  };
+
   const seen = new Set();
   const candidates = [...keptPeriodCandidates, ...admittedVisualCandidates]
     .filter((candidate) => candidate?.price !== null)
+    .filter((candidate) => !spentCandidates.length || !onSpentArea(candidate))
     .filter((candidate) => {
       const key = `${String(candidate.areaType)}:${Number(candidate.price)}`;
       if (seen.has(key)) return false;
@@ -21703,9 +21749,10 @@ function buildPeriodInventoryStructuralCandidates({
 
   return {
     candidates,
-    rejectedVisualCandidates: [...rejectedVisualCandidates, ...rejectedPeriodCandidates, ...supersededPeriodCandidates, ...failedZoneCandidates],
+    rejectedVisualCandidates: [...rejectedVisualCandidates, ...rejectedPeriodCandidates, ...supersededPeriodCandidates, ...spentCandidates, ...failedZoneCandidates],
     periods,
     inProgressPeriods,
+    spentCount: spentCandidates.length,
   };
 }
 
@@ -21941,6 +21988,8 @@ function rankChartNativeFallbackAreas({
     // ZONE_FAILURE_CLOSES=0 turns the rule off (back to the earlier behaviour); default 2.
     executionCandles: Array.isArray(marketReference?.timeframeCandles) ? marketReference.timeframeCandles : [],
     zoneFailureCloses: zoneFailureClosesSetting(),
+    // Only with market data that was accepted for this chart. WICK_SWEEP=off turns the rule off.
+    wickSweep: marketReference?.ok === true && String(process.env.WICK_SWEEP || "on").trim().toLowerCase() !== "off",
   });
   if (inventoryAuthority === "provider_reference_provisional") {
     for (const candidate of authoritativeInventory.candidates) {
@@ -21948,7 +21997,8 @@ function rankChartNativeFallbackAreas({
       candidate.structuralEvidence = `${candidate.sourcePeriod} ${candidate.sourceExtreme || "extreme"} from OANDA reference; chart close unresolved`;
     }
   }
-  const structuralCandidateInventory = authoritativeInventory.candidates.length
+  // When every area was spent, the answer is "no entry": the chart reader's own list must not bring one back.
+  const structuralCandidateInventory = authoritativeInventory.candidates.length || authoritativeInventory.spentCount
     ? authoritativeInventory.candidates
     : expandExactSupportResistanceBoundaries(fallback.candidates || []);
 
