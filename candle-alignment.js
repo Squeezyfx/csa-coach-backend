@@ -83,6 +83,47 @@ export function dropImpossibleHeader(detection) {
   };
 }
 
+/**
+ * The other way round: the open, high and low are right and the close is the misread value (GBPUSD H1,
+ * 10 Dec 2026, a later read of the same chart: close and price 1.30795 for 1.30395). Market data decides.
+ * Used only after dropImpossibleHeader, when the read close sits outside the header's own high and low and
+ * that open, high and low all match the chart's last market candle: the candle's close then replaces it.
+ * Returns the corrected detection, or null to leave things as they are.
+ */
+export function replaceMisreadClose({ detection, alignmentCandle = null, candles = [], tolerance = 0 } = {}) {
+  const read = detection?.impossibleHeaderIgnored;
+  const open = num(read?.open);
+  const high = num(read?.high);
+  const low = num(read?.low);
+  if (![open, high, low].every((v) => v !== null && v > 0) || open > high || open < low) return null;
+  const inRange = (v) => v <= high + tolerance && v >= low - tolerance;
+  const readPrices = [num(read.close), num(detection.latestVisiblePrice)].filter((v) => v !== null && v > 0);
+  const wrong = readPrices.find((v) => !inRange(v));
+  if (wrong === undefined) return null;
+  const newest = (Array.isArray(candles) ? candles : [])
+    .filter((c) => c?.datetime)
+    .sort((a, b) => String(a.datetime).localeCompare(String(b.datetime)))
+    .slice(-2)
+    .reverse();
+  const near = (a, b) => num(b) !== null && Math.abs(a - num(b)) <= tolerance;
+  const candle = [alignmentCandle, ...newest].find(
+    (c) => c && near(open, c.open) && near(high, c.high) && near(low, c.low) && num(c.close) > 0 && inRange(num(c.close))
+  );
+  if (!candle) return null;
+  const close = num(candle.close);
+  return {
+    ...detection,
+    latestVisibleOpen: open,
+    latestVisibleHigh: high,
+    latestVisibleLow: low,
+    latestVisibleClose: close,
+    latestVisiblePrice: close,
+    latestVisiblePriceConfidence: "medium",
+    latestVisiblePriceSource: "feed_close_after_misread_header_close",
+    misreadCloseReplaced: { read: wrong, used: close, candle: candle.datetime },
+  };
+}
+
 function median(values) {
   const s = [...values].sort((a, b) => a - b);
   const m = s.length >> 1;

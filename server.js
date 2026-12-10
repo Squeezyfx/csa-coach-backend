@@ -32,7 +32,7 @@ import {
   describeAccount,
 } from "./indicator-access.js";
 import { analyseFrameworkEntries, toProviderInventoryRows, toProviderFrameFields, supplementLivePeriod } from "./framework-periods.js";
-import { visibleOhlcFromDetection, ohlcAligned, findOhlcAlignedCandle, pickAlignedCandle, reconcileChartDataMatch, reconcileWithHeaderFeedOffset, verifyFeedPastCutoff, intervalToMinutes, locateFinalVisibleCandle, FINAL_VISIBLE_LOOKBACK_DAYS, dropImpossibleHeader } from "./candle-alignment.js";
+import { visibleOhlcFromDetection, ohlcAligned, findOhlcAlignedCandle, pickAlignedCandle, reconcileChartDataMatch, reconcileWithHeaderFeedOffset, verifyFeedPastCutoff, intervalToMinutes, locateFinalVisibleCandle, FINAL_VISIBLE_LOOKBACK_DAYS, dropImpossibleHeader, replaceMisreadClose } from "./candle-alignment.js";
 import { periodCompleteAtCutoff } from "./period-completion.js";
 import { buildDateCheck, describeDateCheck } from "./date-check.js";
 import { isPrintedAxisTick } from "./axis-ticks.js";
@@ -32898,6 +32898,20 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       if (header.dropped) {
         console.warn("[chart-header] impossible open/high/low ignored: " + JSON.stringify(header.dropped));
         chartDetection = header.detection;
+        // Sometimes the close is the misread value instead; market data then supplies it.
+        // MISREAD_CLOSE=off turns that off.
+        if (marketReference?.ok === true && String(process.env.MISREAD_CLOSE || "").toLowerCase() !== "off") {
+          const corrected = replaceMisreadClose({
+            detection: chartDetection,
+            alignmentCandle: marketReference.oandaAlignmentCandle || null,
+            candles: marketReference.timeframeCandles || [],
+            tolerance: Math.max(getApprovedPriceTolerance(normalizedSymbol), Number(header.dropped.open) * 0.0002 || 0),
+          });
+          if (corrected) {
+            console.warn("[chart-header] misread close replaced with the market price: " + JSON.stringify(corrected.misreadCloseReplaced));
+            chartDetection = corrected;
+          }
+        }
       }
     }
 
