@@ -32,7 +32,7 @@ import {
   describeAccount,
 } from "./indicator-access.js";
 import { analyseFrameworkEntries, toProviderInventoryRows, toProviderFrameFields, supplementLivePeriod } from "./framework-periods.js";
-import { visibleOhlcFromDetection, ohlcAligned, findOhlcAlignedCandle, pickAlignedCandle, reconcileChartDataMatch, reconcileWithHeaderFeedOffset, verifyFeedPastCutoff, intervalToMinutes, locateFinalVisibleCandle, FINAL_VISIBLE_LOOKBACK_DAYS } from "./candle-alignment.js";
+import { visibleOhlcFromDetection, ohlcAligned, findOhlcAlignedCandle, pickAlignedCandle, reconcileChartDataMatch, reconcileWithHeaderFeedOffset, verifyFeedPastCutoff, intervalToMinutes, locateFinalVisibleCandle, FINAL_VISIBLE_LOOKBACK_DAYS, dropImpossibleHeader } from "./candle-alignment.js";
 import { periodCompleteAtCutoff } from "./period-completion.js";
 import { buildDateCheck, describeDateCheck } from "./date-check.js";
 import { isPrintedAxisTick } from "./axis-ticks.js";
@@ -32838,6 +32838,16 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             reason: "header_ohlc_matches_an_older_provider_candle",
           },
         };
+      }
+    }
+
+    // A header whose open/high/low/close contradict each other was misread: without this it counts as a
+    // mismatch with market data (page warning, extra chart read). IMPOSSIBLE_HEADER=keep turns it off.
+    if (String(process.env.IMPOSSIBLE_HEADER || "").toLowerCase() !== "keep") {
+      const header = dropImpossibleHeader(chartDetection);
+      if (header.dropped) {
+        console.warn("[chart-header] impossible open/high/low ignored: " + JSON.stringify(header.dropped));
+        chartDetection = header.detection;
       }
     }
 
