@@ -51,6 +51,38 @@ export function visibleOhlcFromDetection(detection = {}) {
   return o;
 }
 
+/**
+ * A candle's high cannot be below its open or close, and its low cannot be above them. A header read that
+ * breaks this has a misread digit (GBPUSD H1, 10 Dec 2026: low 1.30397 above close 1.30395), so none of its
+ * open, high and low can be trusted: they are blanked and the last price is checked on its own.
+ */
+export function dropImpossibleHeader(detection) {
+  const open = num(detection?.latestVisibleOpen);
+  const high = num(detection?.latestVisibleHigh);
+  const low = num(detection?.latestVisibleLow);
+  const price = num(detection?.latestVisiblePrice);
+  const close = num(detection?.latestVisibleClose);
+  const usable = (v) => v !== null && v > 0;
+  const body = [open, price, close].filter(usable);
+  if (!body.length) return { detection, dropped: null };
+  const slack = Math.max(...body) * 1e-9;
+  const impossible =
+    (usable(high) && high < Math.max(...body) - slack) ||
+    (usable(low) && low > Math.min(...body) + slack);
+  if (!impossible) return { detection, dropped: null };
+  const dropped = { open, high, low, close: close ?? price };
+  return {
+    detection: {
+      ...detection,
+      latestVisibleOpen: null,
+      latestVisibleHigh: null,
+      latestVisibleLow: null,
+      impossibleHeaderIgnored: dropped,
+    },
+    dropped,
+  };
+}
+
 function median(values) {
   const s = [...values].sort((a, b) => a - b);
   const m = s.length >> 1;
