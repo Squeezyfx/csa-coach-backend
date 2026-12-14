@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { readMt4PriceAxisCalibration } from "../chart-raster-reader.js";
 import { measureOrderLines, measureReviewOrderLines } from "../order-line-reader.js";
@@ -108,4 +109,12 @@ test("the measured price is added beside the read price, on order lines only", (
   });
   assert.deepEqual(visualReview.visibleMarkedLevels.map((level) => level.measuredPrice), [1.1045, 1.10322, 1.10226, undefined]);
   assert.deepEqual(visualReview.visibleMarkedLevels.map((level) => level.displayedPrice), [1.104, 1.1029, 1.102, 1.101]);
+});
+
+test("the server measures after the line list is rebuilt and before the trade is read from it", () => {
+  const server = readFileSync(new URL("../server.js", import.meta.url), "utf8");
+  const measureAt = server.indexOf("const measurement = measureReviewOrderLines(visualReview");
+  assert.ok(measureAt > server.indexOf("visualReview = sanitizeVisualReviewMarketPrices({"));
+  assert.ok(measureAt > server.indexOf("visualReview = enrichVisualReviewForFinalFeedback({"));
+  assert.ok(measureAt < server.indexOf("const finalTicketOrder = detectTicketOrderMarkup(["));
 });
