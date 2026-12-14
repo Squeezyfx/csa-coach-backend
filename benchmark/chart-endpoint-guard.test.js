@@ -112,3 +112,10 @@ test("a candle that only contains the header prices has no such minute", () => {
   assert.equal(findHeaderMoment({ fineCandles: rising, header: mt4Header, tolerance: 0.00021 }), null);
   assert.equal(findHeaderMoment({ fineCandles: [], header: mt4Header, tolerance: 0.00021 }), null);
 });
+
+import { forexPipSize } from "../oanda-data.js";
+
+test("the later-candle step is for currency pairs only", () => {
+  for (const pair of ["AUDUSD", "USDCAD", "GBPJPY"]) assert.ok(forexPipSize(pair) !== null, pair);
+  for (const other of ["USA30", "XAUUSD", "USDINDEX", "BTCUSD"]) assert.equal(forexPipSize(other), null, other);
+});

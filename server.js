@@ -32829,10 +32829,13 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
     // A header far from the last candle reviewed can mean the chart's end time was read too early (MetaTrader's
     // header always shows the last candle). If a later candle showed exactly these four prices at some minute, the
     // review runs up to that minute. HEADER_LATER_CANDLE=off turns it off.
+    // Currency pairs only: their broker prices agree with the market data to about a pip. An index or gold broker
+    // feed can sit many points away, and then the wrong candle can match (benchmark 2914, US30: a candle four hours
+    // after the chart's end showed nearly the same prices).
     if (
       marketReference?.ok === true &&
       marketReference.dataProvider === "OANDA" &&
-      !isSyntheticInstrument(normalizedSymbol) &&
+      forexPipSize(normalizedSymbol) !== null &&
       normalizeCutoffMode(chartCutoff?.mode || "final_visible") === "final_visible" &&
       String(process.env.HEADER_LATER_CANDLE || "on").trim().toLowerCase() !== "off"
     ) {
@@ -32856,7 +32859,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             environment: process.env.OANDA_ENVIRONMENT || "practice",
             price: process.env.OANDA_PRICE_COMPONENT || "B",
           };
-          const tolerance = Number(header.close) * 0.0003;
+          const tolerance = Number(header.close) * 0.0002;
           const laterData = await fetchLaterCandles({ ...request, interval, cutoff: chartCutoff.endDateTime, days: 2 });
           const candidates = findHeaderCandleCandidates({
             candles: [...laterData.candles, ...(laterData.forming ? [laterData.forming] : [])],
