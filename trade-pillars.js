@@ -682,6 +682,10 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     const beTol = entry * 0.00008;
     const flatTol = entry * 0.0003;
     const word = isSell ? "sell" : "buy";
+    // Order lines that could not be measured: their prices are estimates, so they are given as "about", with no
+    // distances from the entry and no reward-to-risk figure.
+    const approx = order.approximate === true;
+    const at = (value) => `${approx ? "about " : ""}${fmtPrice(value)}`;
     geometry = {
       kind: "placed",
       side: isSell ? "sell" : "buy",
@@ -727,7 +731,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         add(
           strengths,
           "entry",
-          `Entry at ${fmtPrice(entry)} is right at the planned level (${fmtPrice(frameworkPrice)}).`,
+          `Entry at ${at(entry)} is right at the planned level (${fmtPrice(frameworkPrice)}).`,
           "At the planned level",
           { priority: 0 }
         );
@@ -736,7 +740,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         add(
           strengths,
           "entry",
-          `Entry at ${fmtPrice(entry)} beat the planned level (${fmtPrice(frameworkPrice)}).`,
+          `Entry at ${at(entry)} beat the planned level (${fmtPrice(frameworkPrice)}).`,
           "Better price than planned",
           { priority: 0 }
         );
@@ -745,7 +749,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         add(
           weaknesses,
           "entry",
-          `Entry at ${fmtPrice(entry)} came before price reached the planned level (${fmtPrice(frameworkPrice)}).`,
+          `Entry at ${at(entry)} came before price reached the planned level (${fmtPrice(frameworkPrice)}).`,
           "Entered before the planned level",
           { priority: 0, why: WHY.early }
         );
@@ -862,7 +866,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
             add(
               strengths,
               "exit",
-              `Stop loss at ${fmtPrice(sl)} sits ${isSell ? "above" : "below"} the nearest key ${protectWord} (${fmtPrice(nearestProtect)}).`,
+              `Stop loss at ${at(sl)} sits ${isSell ? "above" : "below"} the nearest key ${protectWord} (${fmtPrice(nearestProtect)}).`,
               "Stop beyond a key level",
               { priority: 0 }
             );
@@ -872,7 +876,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
             add(
               weaknesses,
               "exit",
-              `Stop loss at ${fmtPrice(sl)} sits before the nearest key ${protectWord} (${fmtPrice(nearestProtect)}).`,
+              `Stop loss at ${at(sl)} sits before the nearest key ${protectWord} (${fmtPrice(nearestProtect)}).`,
               "Stop inside a key level",
               { priority: 0, why: WHY.stopInside }
             );
@@ -882,7 +886,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
           add(
             strengths,
             "exit",
-            `Stop loss marked at ${fmtPrice(sl)}, so your loss is limited.`,
+            `Stop loss marked at ${at(sl)}, so your loss is limited.`,
             "Stop loss marked",
             { priority: 0 }
           );
@@ -910,7 +914,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
             add(
               weaknesses,
               "exit",
-              `Take profit at ${fmtPrice(tp)} is beyond the ${tpLimitName} (${fmtPrice(tpLimit)}).`,
+              `Take profit at ${at(tp)} is beyond the ${tpLimitName} (${fmtPrice(tpLimit)}).`,
               "Target past a key level",
               { priority: 0, why: WHY.targetBeyond }
             );
@@ -920,13 +924,13 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
             add(
               strengths,
               "exit",
-              `Take profit at ${fmtPrice(tp)} sits at or before the ${tpLimitName} (${fmtPrice(tpLimit)}).`,
+              `Take profit at ${at(tp)} sits at or before the ${tpLimitName} (${fmtPrice(tpLimit)}).`,
               "Target at a key level",
               { priority: 0 }
             );
           }
         } else {
-          add(strengths, "exit", `Take profit marked at ${fmtPrice(tp)}.`, "Take profit marked", {
+          add(strengths, "exit", `Take profit marked at ${at(tp)}.`, "Take profit marked", {
             priority: 0,
           });
         }
@@ -947,15 +951,19 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
           add(
             strengths,
             "risk",
-            `Risking ${riskText} to make ${rewardText} (${rrText} times your risk).`,
-            `Reward is ${rrText} times risk`,
+            approx
+              ? "Your take profit is further from your entry than your stop loss."
+              : `Risking ${riskText} to make ${rewardText} (${rrText} times your risk).`,
+            approx ? "Target further than stop" : `Reward is ${rrText} times risk`,
             { priority: 0 }
           );
         } else if (rr < 1) {
           add(
             weaknesses,
             "risk",
-            `Risking ${riskText} to make ${rewardText}: more risk than reward.`,
+            approx
+              ? "Your stop loss is further from your entry than your take profit: more risk than reward."
+              : `Risking ${riskText} to make ${rewardText}: more risk than reward.`,
             "More risk than reward",
             { priority: 0, why: WHY.rewardRisk }
           );
@@ -963,7 +971,9 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
           add(
             weaknesses,
             "risk",
-            `Reward is only ${rrText} times your risk (${riskText} risked, ${rewardText} to gain).`,
+            approx
+              ? "Your take profit is only a little further from your entry than your stop loss."
+              : `Reward is only ${rrText} times your risk (${riskText} risked, ${rewardText} to gain).`,
             "Thin reward for the risk",
             { priority: 0, why: WHY.rewardRisk }
           );
@@ -972,7 +982,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         add(
           weaknesses,
           "risk",
-          `Risking ${riskText}, but with no take profit the reward is unknown.`,
+          approx ? "With no take profit, the reward is unknown." : `Risking ${riskText}, but with no take profit the reward is unknown.`,
           "Reward unknown (no target)",
           { priority: 0, why: WHY.rewardRisk }
         );
@@ -1035,7 +1045,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
           add(
             strengths,
             "management",
-            `In profit by ${dist}${multiple !== null ? ` (${multiple.toFixed(1)} times your risk)` : ""}.`,
+            `In profit by ${approx ? "about " : ""}${dist}${multiple !== null && !approx ? ` (${multiple.toFixed(1)} times your risk)` : ""}.`,
             `In profit (${dist})`,
             { priority: 0 }
           );
@@ -1049,7 +1059,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
           add(
             weaknesses,
             "management",
-            `Against you by ${dist}${usedPct !== null ? ` (${usedPct}% of the way to your stop)` : ""}.`,
+            `Against you by ${approx ? "about " : ""}${dist}${usedPct !== null && !approx ? ` (${usedPct}% of the way to your stop)` : ""}.`,
             `Against you (${dist})`,
             { priority: 0, why: WHY.loss }
           );
@@ -1067,25 +1077,29 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
 
     // Where the trade stands right now, in one place: entry, stop, target and
     // what the current price means for them.
-    snapshot.push(`${isSell ? "Sell" : "Buy"} entered at ${fmtPrice(entry)}.`);
+    snapshot.push(`${isSell ? "Sell" : "Buy"} entered at ${at(entry)}.`);
     if (sl === null) {
       snapshot.push("No stop loss marked.");
     } else if (slAtBreakeven) {
       snapshot.push("Stop loss is at your entry price (breakeven), so this trade can't lose.");
     } else if (slLockedProfit) {
       snapshot.push(
-        `Stop loss at ${fmtPrice(sl)} is past your entry, so ${priceDistance(Math.abs(entry - sl), symbol).text} of profit is locked in.`
+        approx
+          ? `Stop loss at ${at(sl)} is past your entry, so some profit is locked in.`
+          : `Stop loss at ${fmtPrice(sl)} is past your entry, so ${priceDistance(Math.abs(entry - sl), symbol).text} of profit is locked in.`
       );
     } else if (riskDist !== null) {
-      snapshot.push(`Stop loss at ${fmtPrice(sl)}, ${priceDistance(riskDist, symbol).text} from your entry.`);
+      snapshot.push(approx ? `Stop loss at ${at(sl)}.` : `Stop loss at ${fmtPrice(sl)}, ${priceDistance(riskDist, symbol).text} from your entry.`);
     }
     if (tp === null) {
       snapshot.push("No take profit marked.");
     } else if (rewardDist !== null) {
       snapshot.push(
-        `Take profit at ${fmtPrice(tp)}, ${priceDistance(rewardDist, symbol).text} from your entry${
-          riskDist ? ` (${(rewardDist / riskDist).toFixed(1)} times your risk)` : ""
-        }.`
+        approx
+          ? `Take profit at ${at(tp)}.`
+          : `Take profit at ${fmtPrice(tp)}, ${priceDistance(rewardDist, symbol).text} from your entry${
+              riskDist ? ` (${(rewardDist / riskDist).toFixed(1)} times your risk)` : ""
+            }.`
       );
     }
     if (current !== null) {
@@ -1094,23 +1108,26 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         snapshot.push(`Price is now ${fmtPrice(current)}, about level with your entry.`);
       } else if (move > 0) {
         snapshot.push(
-          `Price is now ${fmtPrice(current)}: ${priceDistance(move, symbol).text} in profit${
-            riskDist ? ` (${(move / riskDist).toFixed(1)} times your risk)` : ""
+          `Price is now ${fmtPrice(current)}: ${approx ? "about " : ""}${priceDistance(move, symbol).text} in profit${
+            riskDist && !approx ? ` (${(move / riskDist).toFixed(1)} times your risk)` : ""
           }.`
         );
       } else {
         snapshot.push(
-          `Price is now ${fmtPrice(current)}: ${priceDistance(move, symbol).text} against you${
-            riskDist ? ` (${Math.min(100, Math.round((Math.abs(move) / riskDist) * 100))}% of the way to your stop)` : ""
+          `Price is now ${fmtPrice(current)}: ${approx ? "about " : ""}${priceDistance(move, symbol).text} against you${
+            riskDist && !approx ? ` (${Math.min(100, Math.round((Math.abs(move) / riskDist) * 100))}% of the way to your stop)` : ""
           }.`
         );
       }
       if (sl !== null && (isSell ? sl > current : sl < current)) {
-        snapshot.push(`Your stop loss is ${priceDistance(Math.abs(sl - current), symbol).text} from the current price.`);
+        snapshot.push(`Your stop loss is ${approx ? "about " : ""}${priceDistance(Math.abs(sl - current), symbol).text} from the current price.`);
       }
       if (tp !== null && (isSell ? tp < current : tp > current)) {
-        snapshot.push(`Your take profit is ${priceDistance(Math.abs(tp - current), symbol).text} from the current price.`);
+        snapshot.push(`Your take profit is ${approx ? "about " : ""}${priceDistance(Math.abs(tp - current), symbol).text} from the current price.`);
       }
+    }
+    if (approx) {
+      snapshot.push("Your trade's prices are estimated from lines with no printed price, so check them in your trading platform.");
     }
   } else if (order) {
     // ------------------------------------------------------------ a trade is

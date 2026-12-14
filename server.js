@@ -87,6 +87,7 @@ import {
 } from "./csa-entry-policy.js";
 import { buildVisiblePeriodFibonacciFrame, resolveCalendarPeriodDirection, resolveDeepRetracementDirectionOverride } from "./benchmark/weekly-fibonacci-policy.js";
 import { extractMt4PngMonthlyInventory, readMt4PriceAxisCalibration, readPeriodWickExtremesFromPixels } from "./chart-raster-reader.js";
+import { measureReviewOrderLines } from "./order-line-reader.js";
 import { buildChartOverlay } from "./chart-overlay.js";
 import { buildCleanChart } from "./clean-chart.js";
 import { buildActivityProfile, describeActivityProfile } from "./activity-profile.js";
@@ -9130,12 +9131,16 @@ function detectTicketOrderMarkup(levels = []) {
     const ticket = match[1];
     const kind = match[2].toLowerCase();
     const price =
+      // Measured from the line's own position on the screenshot (order-line-reader.js).
+      nullablePositiveNumber(level?.measuredPrice) ||
       nullablePositiveNumber(level?.displayedPrice) ||
       // The label holds only the ticket number, the kind and the lot size ("#489524810 tp"), never the
       // price. Reading a number from it returned the ticket as a take profit of 489524810.00 (chart 3010).
       extractNumericPriceFromLabel(String(level?.description || "").replace(/#\d+/g, " "));
     if (!tickets.has(ticket)) tickets.set(ticket, { ticket });
     const entry = tickets.get(ticket);
+    // An order line has no printed price, so one that could not be measured is only an estimate.
+    if (!nullablePositiveNumber(level?.measuredPrice)) entry.approximate = true;
     if (kind === "buy" || kind === "sell") {
       entry.direction = kind;
       entry.entryPrice = price;
@@ -34810,6 +34815,24 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
 
     // Expected benchmark answers belong to the validator, never to runtime
     // price selection. All charts now follow the same live evidence path.
+
+    // MetaTrader's order lines have no printed price, so they are read as whatever number is nearest. Their price is
+    // measured from the line's position instead, before anything uses the trade. ORDER_LINE_MEASURE=off skips it.
+    if (String(process.env.ORDER_LINE_MEASURE || "on").trim().toLowerCase() !== "off") {
+      try {
+        const measurement = measureReviewOrderLines(visualReview, {
+          imageBase64,
+          calibration: chartDetection?.priceAxisCalibration,
+          currentPrice: chartDetection?.latestVisibleClose ?? chartDetection?.latestVisiblePrice,
+        });
+        visualReview = measurement.visualReview;
+        if (measurement.result) {
+          console.log("[order-lines] " + JSON.stringify(measurement.result));
+        }
+      } catch (error) {
+        console.warn("[order-lines] not measured:", error?.message || error);
+      }
+    }
 
     // A "line" read exactly at a printed axis number is the axis number. The dollar index's wide 0.25 line
     // tolerance matched one (104.000) to the week-3 high and the chart was marked again (USDINDEX H4, 25 Nov
