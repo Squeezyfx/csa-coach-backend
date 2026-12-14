@@ -32857,6 +32857,18 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             after: chartCutoff.endDateTime,
             tolerance: Number(header.close) * 0.0003,
           });
+          if (!later) {
+            // Says why nothing matched: what was read, and the later candles that opened nearest to it.
+            console.log("[header-later-candle] no later candle matches: " + JSON.stringify({
+              header,
+              after: chartCutoff.endDateTime,
+              checked: candlesAfter.length,
+              nearest: [...candlesAfter]
+                .sort((a, b) => Math.abs(a.open - header.open) - Math.abs(b.open - header.open))
+                .slice(0, 6)
+                .map((c) => [c.datetime, c.open, c.high, c.low, c.close]),
+            }));
+          }
           const laterDateTime = later ? normalizeTwelveDataDateTime(later.datetime) : "";
           const laterDate = laterDateTime ? candleDateOnly(laterDateTime) : "";
           if (laterDate && parseISODateOnly(laterDate)) {
