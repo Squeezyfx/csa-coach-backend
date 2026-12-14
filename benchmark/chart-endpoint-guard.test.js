@@ -66,27 +66,49 @@ test("a hovered candle is still found when the chart's feed differs by a few ten
   assert.equal(hit?.datetime, "2026-10-14 14:00:00");
 });
 
-import { findLaterHeaderCandle } from "../chart-endpoint-guard.js";
+import { findHeaderCandleCandidates, findHeaderMoment } from "../chart-endpoint-guard.js";
 
-// AUDUSD H1, 14 Dec 2026: the chart ended about 15:00 but was read as 05:00.
-const day = [
-  { datetime: "2026-10-29 05:00:00", open: 0.7050, high: 0.7054, low: 0.7048, close: 0.70517 },
-  { datetime: "2026-10-29 09:00:00", open: 0.7038, high: 0.7040, low: 0.7030, close: 0.7032 },
-  { datetime: "2026-10-29 13:00:00", open: 0.70236, high: 0.70290, low: 0.70201, close: 0.70237 },
+// AUDUSD H1, 14 Dec 2026: the chart ended during the 13:00 candle but was read as 05:00. These are the market
+// candles from the staging log; the 13:00 candle went on to a lower low and close after the screenshot.
+const later = [
+  { datetime: "2026-10-29 13:00:00", open: 0.70229, high: 0.70286, low: 0.70163, close: 0.70181 },
+  { datetime: "2026-10-29 21:00:00", open: 0.70218, high: 0.70305, low: 0.70218, close: 0.70243 },
+  { datetime: "2026-10-30 08:00:00", open: 0.7022, high: 0.7032, low: 0.70199, close: 0.70313 },
+  { datetime: "2026-10-30 14:00:00", open: 0.70222, high: 0.70361, low: 0.7013, close: 0.70342 },
 ];
 const mt4Header = { open: 0.70229, high: 0.70283, low: 0.70196, close: 0.70231 };
+const after = "2026-10-29 05:00:59";
 
-test("a header that matches a later candle shows the end time was read too early", () => {
-  const hit = findLaterHeaderCandle({ candles: day, header: mt4Header, after: "2026-10-29 05:00:00", tolerance: 0.00021 });
-  assert.equal(hit?.datetime, "2026-10-29 13:00:00");
+test("later candles that could have shown the header are listed, closest open first", () => {
+  const list = findHeaderCandleCandidates({ candles: later, header: mt4Header, after, tolerance: 0.00021 });
+  assert.equal(list[0].datetime, "2026-10-29 13:00:00");
+  assert.ok(!list.some((c) => c.datetime === "2026-10-29 21:00:00"));
 });
 
-test("a header candle at or before the reviewed point is not a later candle", () => {
-  assert.equal(findLaterHeaderCandle({ candles: day, header: mt4Header, after: "2026-10-29 13:00:00", tolerance: 0.00021 }), null);
+test("no candidates at or before the reviewed point, or without all four header values", () => {
+  assert.deepEqual(findHeaderCandleCandidates({ candles: later, header: mt4Header, after: "2026-10-30 23:00:00", tolerance: 0.00021 }), []);
+  assert.deepEqual(findHeaderCandleCandidates({ candles: later, header: { close: 0.70231 }, after, tolerance: 0.00021 }), []);
 });
 
-test("all four header values are needed, each within the tight tolerance", () => {
-  const after = "2026-10-29 05:00:00";
-  assert.equal(findLaterHeaderCandle({ candles: day, header: { close: 0.70231 }, after, tolerance: 0.00021 }), null);
-  assert.equal(findLaterHeaderCandle({ candles: day, header: { ...mt4Header, high: 0.7032 }, after, tolerance: 0.00021 }), null);
+const minutes = [
+  { datetime: "2026-10-29 13:00:00", open: 0.70229, high: 0.70283, low: 0.70220, close: 0.70270 },
+  { datetime: "2026-10-29 13:01:00", open: 0.70270, high: 0.70272, low: 0.70196, close: 0.70205 },
+  { datetime: "2026-10-29 13:02:00", open: 0.70205, high: 0.70240, low: 0.70204, close: 0.70231 },
+  { datetime: "2026-10-29 13:03:00", open: 0.70231, high: 0.70233, low: 0.70163, close: 0.70181 },
+];
+
+test("the minute that showed all four header values gives the candle as it stood then", () => {
+  const moment = findHeaderMoment({ fineCandles: minutes, header: mt4Header, tolerance: 0.00021 });
+  assert.equal(moment.at, "2026-10-29 13:02:00");
+  assert.equal(moment.low, 0.70196);
+  assert.equal(moment.close, 0.70231);
+});
+
+test("a candle that only contains the header prices has no such minute", () => {
+  const rising = [
+    { datetime: "2026-10-30 14:00:00", open: 0.70222, high: 0.70230, low: 0.70130, close: 0.70150 },
+    { datetime: "2026-10-30 14:01:00", open: 0.70150, high: 0.70361, low: 0.70150, close: 0.70342 },
+  ];
+  assert.equal(findHeaderMoment({ fineCandles: rising, header: mt4Header, tolerance: 0.00021 }), null);
+  assert.equal(findHeaderMoment({ fineCandles: [], header: mt4Header, tolerance: 0.00021 }), null);
 });
