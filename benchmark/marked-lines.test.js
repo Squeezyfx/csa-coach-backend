@@ -769,3 +769,22 @@ test("the new wording is wired in with an off switch", () => {
   assert.match(server, /drawnLines: drawnLevelLines\(visibleUserMarkedLevels/);
   assert.ok(server.indexOf("const judgeDrawnLines") < server.indexOf("const pillars = assessTradePillars("));
 });
+
+import { withoutAxisTickReads as dropTickReads, frameworkMatchedLineReads as matchedReads, matchLinesToAreas as matchAreas } from "../marked-lines.js";
+
+const orderTicks = [0.70635, 0.7048, 0.70325, 0.7017, 0.70015];
+const orderLines = ["#489524900 sl", "#489524900 tp"].map((platformLabel, index) => ({
+  platformLabel,
+  displayedPrice: index ? 0.70635 : 0.7017,
+  extractionSource: "independent_horizontal_line_reader_exact",
+}));
+
+test("order stop and target lines on a printed axis number are kept", () => {
+  const review = dropTickReads({ visibleMarkedLevels: [...orderLines, { displayedPrice: 0.70325 }] }, orderTicks);
+  assert.deepEqual(review.visibleMarkedLevels.map((item) => item.displayedPrice), [0.7017, 0.70635]);
+});
+
+test("order lines are never matched or credited as the trader's levels", () => {
+  assert.equal(matchAreas(orderLines, [{ price: 0.7017 }], 0.001), orderLines);
+  assert.deepEqual(matchedReads(orderLines.map((item) => ({ ...item, matchedFrameworkPeriod: "Monday" }))), []);
+});

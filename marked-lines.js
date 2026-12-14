@@ -55,7 +55,7 @@ export function matchLinesToAreas(levels = [], areas = [], tolerance = 0) {
   if (allowed === null || !candidates.length) return list;
   let changed = false;
   const result = list.map((item) => {
-    if (!isExactLineRead(item) || item.frameworkPeriodHint || item.matchedFrameworkPeriod) return item;
+    if (!isExactLineRead(item) || isOrderLine(item) || item.frameworkPeriodHint || item.matchedFrameworkPeriod) return item;
     const price = Number(item.displayedPrice);
     const nearest = candidates
       .map((area) => ({ area, distance: Math.abs(Number(area.price) - price) }))
@@ -78,6 +78,10 @@ export function matchLinesToAreas(levels = [], areas = [], tolerance = 0) {
 // tool lines.
 const NOT_A_LEVEL_LINE = /#\d+|\b(sl|tp|stop|take[\s-]?profit|limit|order|ticket|fib\w*)\b|0\.(236|382|618|786)/i;
 const ORDER_SIDE_LABEL = /\b(buy|sell)\b/i;
+// A line MetaTrader draws for an order, labelled with the ticket number ("#489524900 sl"). It is the trade itself:
+// never a level the trader drew, and never mistaken for a printed axis number.
+const ORDER_LINE_LABEL = /^\s*#\d+\s+(buy|sell|sl|tp)\b/i;
+const isOrderLine = (item) => ORDER_LINE_LABEL.test(String(item?.platformLabel || ""));
 const isPriceLine = (price, lastPrices) => lastPrices.some((other) => Math.abs(price - other) <= other * 0.0002);
 // Two prices this close are the same line read twice.
 const SAME_PRICE = 0.00002;
@@ -413,7 +417,7 @@ export function markedEntryStrength(areas = [], entryNumbers = [], { label = (ty
 // (a gridline, the last-price line) are not.
 export function frameworkMatchedLineReads(levels = []) {
   return (Array.isArray(levels) ? levels : []).filter(
-    (item) => isExactLineRead(item) && Boolean(item?.frameworkPeriodHint || item?.matchedFrameworkPeriod)
+    (item) => isExactLineRead(item) && !isOrderLine(item) && Boolean(item?.frameworkPeriodHint || item?.matchedFrameworkPeriod)
   );
 }
 
@@ -424,7 +428,7 @@ export function lineMarksArea(levels = [], center, baseTolerance = 0) {
   const target = positive(center);
   if (target === null) return false;
   return (Array.isArray(levels) ? levels : []).some((item) => {
-    if (!isExactLineRead(item)) return false;
+    if (!isExactLineRead(item) || isOrderLine(item)) return false;
     const allowed = Math.max(Number(baseTolerance) || 0, positive(item?.matchTolerance) || 0);
     return Math.abs(Number(item.displayedPrice) - target) <= allowed;
   });
@@ -544,7 +548,9 @@ export function withoutAxisTickReads(visualReview = {}, axisTicks = []) {
     if (!Array.isArray(items)) return items;
     return items.filter((item) => {
       const price = readLinePrice(item);
-      if (price !== null && isPrintedAxisTick(price, axisTicks)) {
+      // A stop or target near a printed number is still the trader's order (AUDUSD H1, 14 Dec 2026: both were
+      // removed, and the review said there was no stop loss and no take profit).
+      if (price !== null && !isOrderLine(item) && isPrintedAxisTick(price, axisTicks)) {
         removed += 1;
         return false;
       }

@@ -65,3 +65,28 @@ test("a hovered candle is still found when the chart's feed differs by a few ten
   const hit = findHoveredCandleMatch({ candles: gold, header, tolerance: 4176.36 * 0.0002, excludeLast: 1 });
   assert.equal(hit?.datetime, "2026-10-14 14:00:00");
 });
+
+import { findLaterHeaderCandle } from "../chart-endpoint-guard.js";
+
+// AUDUSD H1, 14 Dec 2026: the chart ended about 15:00 but was read as 05:00.
+const day = [
+  { datetime: "2026-10-29 05:00:00", open: 0.7050, high: 0.7054, low: 0.7048, close: 0.70517 },
+  { datetime: "2026-10-29 09:00:00", open: 0.7038, high: 0.7040, low: 0.7030, close: 0.7032 },
+  { datetime: "2026-10-29 13:00:00", open: 0.70236, high: 0.70290, low: 0.70201, close: 0.70237 },
+];
+const mt4Header = { open: 0.70229, high: 0.70283, low: 0.70196, close: 0.70231 };
+
+test("a header that matches a later candle shows the end time was read too early", () => {
+  const hit = findLaterHeaderCandle({ candles: day, header: mt4Header, after: "2026-10-29 05:00:00", tolerance: 0.00021 });
+  assert.equal(hit?.datetime, "2026-10-29 13:00:00");
+});
+
+test("a header candle at or before the reviewed point is not a later candle", () => {
+  assert.equal(findLaterHeaderCandle({ candles: day, header: mt4Header, after: "2026-10-29 13:00:00", tolerance: 0.00021 }), null);
+});
+
+test("all four header values are needed, each within the tight tolerance", () => {
+  const after = "2026-10-29 05:00:00";
+  assert.equal(findLaterHeaderCandle({ candles: day, header: { close: 0.70231 }, after, tolerance: 0.00021 }), null);
+  assert.equal(findLaterHeaderCandle({ candles: day, header: { ...mt4Header, high: 0.7032 }, after, tolerance: 0.00021 }), null);
+});

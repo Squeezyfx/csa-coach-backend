@@ -35,6 +35,26 @@ export function findHoveredCandleMatch({
   return best;
 }
 
+// The header candle, when it comes AFTER the point the review was cut at. That candle is on the screenshot, so the
+// chart runs at least to it and the end time was misread (AUDUSD H1, 14 Dec 2026: the chart ended about 15:00, was
+// read as 05:00, and the true price was then taken for a hovered candle). All four header values must match, within a
+// tight tolerance. The best match wins; null when there is none.
+export function findLaterHeaderCandle({ candles = [], header = {}, after = "", tolerance = 0 } = {}) {
+  const fields = ["open", "high", "low", "close"];
+  if (!after || !(tolerance > 0) || !fields.every((field) => finite(header?.[field]))) return null;
+  const afterKey = String(after).replace("T", " ");
+  let best = null;
+  for (const candle of Array.isArray(candles) ? candles : []) {
+    const datetime = String(candle?.datetime || "").replace("T", " ");
+    if (!datetime || datetime <= afterKey || !fields.every((field) => finite(candle[field]))) continue;
+    const gaps = fields.map((field) => Math.abs(Number(candle[field]) - Number(header[field])));
+    if (gaps.some((gap) => gap > tolerance)) continue;
+    const total = gaps.reduce((sum, gap) => sum + gap, 0);
+    if (!best || total < best.total) best = { datetime: candle.datetime, close: Number(candle.close), total };
+  }
+  return best;
+}
+
 // Close of the newest provider candle, used as the chart's endpoint price once a
 // hovered header has proved the provider data is the chart's own dataset.
 export function providerFinalClose(candles = []) {
