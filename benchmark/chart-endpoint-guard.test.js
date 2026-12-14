@@ -65,3 +65,57 @@ test("a hovered candle is still found when the chart's feed differs by a few ten
   const hit = findHoveredCandleMatch({ candles: gold, header, tolerance: 4176.36 * 0.0002, excludeLast: 1 });
   assert.equal(hit?.datetime, "2026-10-14 14:00:00");
 });
+
+import { findHeaderCandleCandidates, findHeaderMoment } from "../chart-endpoint-guard.js";
+
+// AUDUSD H1, 14 Dec 2026: the chart ended during the 13:00 candle but was read as 05:00. These are the market
+// candles from the staging log; the 13:00 candle went on to a lower low and close after the screenshot.
+const later = [
+  { datetime: "2026-10-29 13:00:00", open: 0.70229, high: 0.70286, low: 0.70163, close: 0.70181 },
+  { datetime: "2026-10-29 21:00:00", open: 0.70218, high: 0.70305, low: 0.70218, close: 0.70243 },
+  { datetime: "2026-10-30 08:00:00", open: 0.7022, high: 0.7032, low: 0.70199, close: 0.70313 },
+  { datetime: "2026-10-30 14:00:00", open: 0.70222, high: 0.70361, low: 0.7013, close: 0.70342 },
+];
+const mt4Header = { open: 0.70229, high: 0.70283, low: 0.70196, close: 0.70231 };
+const after = "2026-10-29 05:00:59";
+
+test("later candles that could have shown the header are listed, closest open first", () => {
+  const list = findHeaderCandleCandidates({ candles: later, header: mt4Header, after, tolerance: 0.00021 });
+  assert.equal(list[0].datetime, "2026-10-29 13:00:00");
+  assert.ok(!list.some((c) => c.datetime === "2026-10-29 21:00:00"));
+});
+
+test("no candidates at or before the reviewed point, or without all four header values", () => {
+  assert.deepEqual(findHeaderCandleCandidates({ candles: later, header: mt4Header, after: "2026-10-30 23:00:00", tolerance: 0.00021 }), []);
+  assert.deepEqual(findHeaderCandleCandidates({ candles: later, header: { close: 0.70231 }, after, tolerance: 0.00021 }), []);
+});
+
+const minutes = [
+  { datetime: "2026-10-29 13:00:00", open: 0.70229, high: 0.70283, low: 0.70220, close: 0.70270 },
+  { datetime: "2026-10-29 13:01:00", open: 0.70270, high: 0.70272, low: 0.70196, close: 0.70205 },
+  { datetime: "2026-10-29 13:02:00", open: 0.70205, high: 0.70240, low: 0.70204, close: 0.70231 },
+  { datetime: "2026-10-29 13:03:00", open: 0.70231, high: 0.70233, low: 0.70163, close: 0.70181 },
+];
+
+test("the minute that showed all four header values gives the candle as it stood then", () => {
+  const moment = findHeaderMoment({ fineCandles: minutes, header: mt4Header, tolerance: 0.00021 });
+  assert.equal(moment.at, "2026-10-29 13:02:00");
+  assert.equal(moment.low, 0.70196);
+  assert.equal(moment.close, 0.70231);
+});
+
+test("a candle that only contains the header prices has no such minute", () => {
+  const rising = [
+    { datetime: "2026-10-30 14:00:00", open: 0.70222, high: 0.70230, low: 0.70130, close: 0.70150 },
+    { datetime: "2026-10-30 14:01:00", open: 0.70150, high: 0.70361, low: 0.70150, close: 0.70342 },
+  ];
+  assert.equal(findHeaderMoment({ fineCandles: rising, header: mt4Header, tolerance: 0.00021 }), null);
+  assert.equal(findHeaderMoment({ fineCandles: [], header: mt4Header, tolerance: 0.00021 }), null);
+});
+
+import { forexPipSize } from "../oanda-data.js";
+
+test("the later-candle step is for currency pairs only", () => {
+  for (const pair of ["AUDUSD", "USDCAD", "GBPJPY"]) assert.ok(forexPipSize(pair) !== null, pair);
+  for (const other of ["USA30", "XAUUSD", "USDINDEX", "BTCUSD"]) assert.equal(forexPipSize(other), null, other);
+});

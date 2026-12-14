@@ -1,10 +1,10 @@
 import { readMt4ForexTimestamp, readMt4CandleGeometry, resolveVisibleTimestampFromAxisCount } from "./chart-time-reader.js";
 import { buildChartPeriodMap } from "./chart-period-map.js";
-import { FORMING_FINER, formingCandleNeedsRebuild, rebuildFormingCandle } from "./forming-candle.js";
+import { FORMING_FINER, formingBucketEnd, formingCandleNeedsRebuild, rebuildFormingCandle } from "./forming-candle.js";
 import { checkOandaConnection, fetchCandlesAfterCutoff, fetchLaterCandles, fetchOandaSeries, fetchRecentCandles, forexPipSize, oandaInstrument, isSyntheticInstrument, syntheticIndexTolerance } from "./oanda-data.js";
 import { chooseWatchReferences } from "./watch-references.js";
 import { courseTagUpdates, setCourseAccess, notifyIndicatorRequest, funnelStages, tagFunnelStage, shouldTagSignup } from "./ghl-access.js";
-import { findHoveredCandleMatch, providerFinalClose } from "./chart-endpoint-guard.js";
+import { findHoveredCandleMatch, findHeaderCandleCandidates, findHeaderMoment, providerFinalClose } from "./chart-endpoint-guard.js";
 import { fetchMarketReferenceReliably, usedBackupData, isDataFault, BACKUP_DATA_NOTE, shouldStopForMissingData, NO_DATA_MESSAGE } from "./market-data-retry.js";
 import { createPriceDataStatus } from "./price-data-status.js";
 import { biasHeadline, noWeaknessLine } from "./review-wording.js";
@@ -3642,6 +3642,12 @@ async function fetchTwelveDataStructureLevels({
     if (useOanda) {
       const result = await fetchOandaSeries({symbol,interval,startDate,endDateTime,timezone,token:process.env.OANDA_API_TOKEN,environment:process.env.OANDA_ENVIRONMENT || "practice",price:process.env.OANDA_PRICE_COMPONENT || "B",formingAtCutoff:interval === profile.interval});
       if (interval === profile.interval) oandaAlignmentCandle = result.alignmentCandle || null;
+      // The candle the screenshot caught part-formed (see the header-later-candle step): it is used as it stood
+      // then, not with what happened afterwards.
+      const asShown = interval === profile.interval ? chartCutoff?.formingCandle : null;
+      if (asShown) {
+        result.values = result.values.map((row) => row.datetime === asShown.datetime ? { ...row, ...asShown } : row);
+      }
       resolvedProviderSymbol = result.providerSymbol;
       return result;
     }
@@ -32818,6 +32824,104 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
         symbol: normalizedSymbol, timeframe, category: marketReference.failureCategory, reason: marketReference.error,
       });
       return res.status(503).json({ success: false, errorType: "market_data_unavailable", error: NO_DATA_MESSAGE });
+    }
+
+    // A header far from the last candle reviewed can mean the chart's end time was read too early (MetaTrader's
+    // header always shows the last candle). If a later candle showed exactly these four prices at some minute, the
+    // review runs up to that minute. HEADER_LATER_CANDLE=off turns it off.
+    // Currency pairs only: their broker prices agree with the market data to about a pip. An index or gold broker
+    // feed can sit many points away, and then the wrong candle can match (benchmark 2914, US30: a candle four hours
+    // after the chart's end showed nearly the same prices).
+    if (
+      marketReference?.ok === true &&
+      marketReference.dataProvider === "OANDA" &&
+      forexPipSize(normalizedSymbol) !== null &&
+      normalizeCutoffMode(chartCutoff?.mode || "final_visible") === "final_visible" &&
+      String(process.env.HEADER_LATER_CANDLE || "on").trim().toLowerCase() !== "off"
+    ) {
+      const reviewedClose = providerFinalClose(marketReference.timeframeCandles || []);
+      const header = {
+        open: chartDetection?.latestVisibleOpen,
+        high: chartDetection?.latestVisibleHigh,
+        low: chartDetection?.latestVisibleLow,
+        close: chartDetection?.latestVisibleClose ?? chartDetection?.latestVisiblePrice,
+      };
+      if (
+        reviewedClose !== null && Number(header.close) > 0 &&
+        Math.abs(Number(header.close) - reviewedClose) > getApprovedPriceTolerance(normalizedSymbol) * 3
+      ) {
+        try {
+          const interval = getSupportedCsaTimeframeProfile(timeframe).interval;
+          const request = {
+            symbol: normalizedSymbol,
+            timezone: resolvedTimezone,
+            token: process.env.OANDA_API_TOKEN,
+            environment: process.env.OANDA_ENVIRONMENT || "practice",
+            price: process.env.OANDA_PRICE_COMPONENT || "B",
+          };
+          const tolerance = Number(header.close) * 0.0002;
+          const laterData = await fetchLaterCandles({ ...request, interval, cutoff: chartCutoff.endDateTime, days: 2 });
+          const candidates = findHeaderCandleCandidates({
+            candles: [...laterData.candles, ...(laterData.forming ? [laterData.forming] : [])],
+            header,
+            after: chartCutoff.endDateTime,
+            tolerance,
+          });
+          let found = null;
+          for (const candle of FORMING_FINER[interval] ? candidates : []) {
+            const end = formingBucketEnd(candle.datetime, interval);
+            if (!end) continue;
+            const fine = await fetchOandaSeries({
+              ...request,
+              interval: FORMING_FINER[interval],
+              startDate: String(candle.datetime).slice(0, 10),
+              endDateTime: end,
+            });
+            const moment = findHeaderMoment({
+              fineCandles: fine.values.filter((row) => row.datetime >= candle.datetime),
+              header,
+              tolerance,
+            });
+            if (moment && (!found || moment.total < found.moment.total)) found = { candle, moment };
+          }
+          if (!found) {
+            console.log("[header-later-candle] no later candle showed the header prices: " + JSON.stringify({
+              header,
+              after: chartCutoff.endDateTime,
+              checked: laterData.candles.length,
+              candidates: candidates.map((c) => c.datetime),
+            }));
+          } else {
+            const at = normalizeTwelveDataDateTime(found.moment.at);
+            const laterDateTime = `${at.slice(0, 10)} ${at.slice(11, 16) || "00:00"}:59`;
+            const readCutoff = chartCutoff;
+            const readDate = resolvedAnalysisDate;
+            const readReference = marketReference;
+            const { open, high, low, close } = found.moment;
+            chartCutoff = {
+              ...chartCutoff,
+              endDateTime: laterDateTime,
+              resolvedDate: at.slice(0, 10),
+              source: "chart-header-later-candle",
+              precision: "price-synchronized",
+              exactVisibleCutoff: true,
+              formingCandle: { datetime: found.candle.datetime, open, high, low, close },
+            };
+            resolvedAnalysisDate = parseISODateOnly(chartCutoff.resolvedDate);
+            marketReference = await requestMarketReference();
+            if (marketReference?.ok === true) {
+              console.warn("[header-later-candle] end time was read too early, reviewing up to the header prices: " +
+                JSON.stringify({ read: readCutoff.endDateTime, now: laterDateTime, candle: chartCutoff.formingCandle }));
+            } else {
+              chartCutoff = readCutoff;
+              resolvedAnalysisDate = readDate;
+              marketReference = readReference;
+            }
+          }
+        } catch (error) {
+          console.warn("[header-later-candle] later candles could not be checked:", error?.message || error);
+        }
+      }
     }
 
     // A screenshot taken with the mouse over the chart prints the HOVERED candle in

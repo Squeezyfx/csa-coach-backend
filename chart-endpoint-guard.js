@@ -35,6 +35,48 @@ export function findHoveredCandleMatch({
   return best;
 }
 
+// The chart's end time is sometimes read too early. The header prices are then on a LATER candle (AUDUSD H1,
+// 14 Dec 2026: the chart ended during the 13:00 candle but was read as 05:00, and the true price was taken for a
+// hovered candle). The screenshot catches that candle part-formed, so it is found in two steps.
+const OHLC = ["open", "high", "low", "close"];
+const sameShape = (row) => OHLC.every((field) => finite(row?.[field]));
+const stamp = (value) => String(value || "").replace("T", " ");
+
+// Step 1: candles after `after` that could have looked like the header at some moment: the same open, and the header
+// high, low and close all inside the finished candle. Closest open first.
+export function findHeaderCandleCandidates({ candles = [], header = {}, after = "", tolerance = 0, limit = 4 } = {}) {
+  if (!after || !(tolerance > 0) || !sameShape(header)) return [];
+  const [open, high, low, close] = OHLC.map((field) => Number(header[field]));
+  return (Array.isArray(candles) ? candles : [])
+    .filter((c) => sameShape(c) && stamp(c.datetime) > stamp(after) &&
+      Math.abs(Number(c.open) - open) <= tolerance &&
+      high <= Number(c.high) + tolerance && low >= Number(c.low) - tolerance &&
+      close <= Number(c.high) + tolerance && close >= Number(c.low) - tolerance)
+    .sort((a, b) => Math.abs(a.open - open) - Math.abs(b.open - open) || stamp(a.datetime).localeCompare(stamp(b.datetime)))
+    .slice(0, limit);
+}
+
+// Step 2: the minute at which the candle, built up from its finer candles, showed all four header values. That is
+// the proof: a candle that only happens to contain these prices has no such minute. Returns the candle as it stood
+// then, or null.
+export function findHeaderMoment({ fineCandles = [], header = {}, tolerance = 0 } = {}) {
+  if (!(tolerance > 0) || !sameShape(header)) return null;
+  const rows = (Array.isArray(fineCandles) ? fineCandles : [])
+    .filter(sameShape)
+    .sort((a, b) => stamp(a.datetime).localeCompare(stamp(b.datetime)));
+  let high = -Infinity, low = Infinity, best = null;
+  for (const row of rows) {
+    high = Math.max(high, Number(row.high));
+    low = Math.min(low, Number(row.low));
+    const candle = { open: Number(rows[0].open), high, low, close: Number(row.close) };
+    const gaps = OHLC.map((field) => Math.abs(candle[field] - Number(header[field])));
+    if (gaps.some((gap) => gap > tolerance)) continue;
+    const total = gaps.reduce((sum, gap) => sum + gap, 0);
+    if (!best || total < best.total) best = { at: row.datetime, ...candle, total };
+  }
+  return best;
+}
+
 // Close of the newest provider candle, used as the chart's endpoint price once a
 // hovered header has proved the provider data is the chart's own dataset.
 export function providerFinalClose(candles = []) {

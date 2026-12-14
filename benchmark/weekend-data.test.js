@@ -179,6 +179,6 @@ test("the server uses the weekend rules and the reliable request, and records a 
   assert.ok(serverSource.includes("weekendClockRule({"));
   assert.ok(serverSource.includes("chartCutoff.weekendClosed ="));
   assert.ok(serverSource.includes("closedNow: marketReference?.chartCutoff?.weekendClosed === true"));
-  assert.equal(serverSource.split("await requestMarketReference()").length - 1, 2);
+  assert.equal(serverSource.split("await requestMarketReference()").length - 1, 3);
   assert.ok(serverSource.includes('"[market-data] request failed:"'));
 });
