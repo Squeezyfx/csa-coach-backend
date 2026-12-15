@@ -194,7 +194,7 @@ export function buildEntryComparison({ order, plan, found, candles, symbol = "",
   ];
 
   // The chart's own clock is often hours from these, so the zone is named.
-  if (zone) lines[0] += ` Times here are ${zone} time.`;
+  if (zone) lines[0] += zone === "UTC" ? " Times here are UTC." : ` Times here are ${zone} time.`;
 
   const riskDist = stop !== null && (sell ? stop > entry : stop < entry) ? Math.abs(stop - entry) : null;
   const rewardDist = target !== null && (sell ? target < entry : target > entry) ? Math.abs(target - entry) : null;
