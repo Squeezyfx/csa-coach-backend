@@ -1205,3 +1205,20 @@ test("coin risk wording: dollars per coin, and no request for a balance and lot 
   });
   assert.match(fx.next.risk, /Add your account balance and lot size/);
 });
+
+test("order lines that could not be measured are given as about, with no reward-to-risk figure", () => {
+  const facts = eurusdSell();
+  facts.executedOrder.targetPrice = 1.1264;
+  facts.executedOrder.approximate = true;
+  facts.risk.targetShown = true;
+  const result = assessTradePillars({ facts, area: eurusdArea, hasValidatedArea: true });
+  const text = JSON.stringify(result);
+
+  assert.doesNotMatch(text, /times your risk\)/);
+  assert.doesNotMatch(text, /pips from your entry/);
+  assert.match(text, /Sell entered at about 1\.13640\./);
+  assert.match(text, /Stop loss at about 1\.13890\./);
+  assert.match(text, /Take profit at about 1\.12640\./);
+  assert.match(text, /estimated from lines with no printed price/);
+  assert.match(text, /Your take profit is further from your entry than your stop loss\./);
+});

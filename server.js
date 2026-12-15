@@ -4,7 +4,7 @@ import { FORMING_FINER, formingBucketEnd, formingCandleNeedsRebuild, rebuildForm
 import { checkOandaConnection, fetchCandlesAfterCutoff, fetchLaterCandles, fetchOandaSeries, fetchRecentCandles, forexPipSize, oandaInstrument, isSyntheticInstrument, syntheticIndexTolerance } from "./oanda-data.js";
 import { chooseWatchReferences } from "./watch-references.js";
 import { courseTagUpdates, setCourseAccess, notifyIndicatorRequest, funnelStages, tagFunnelStage, shouldTagSignup } from "./ghl-access.js";
-import { findHoveredCandleMatch, findHeaderCandleCandidates, findHeaderMoment, providerFinalClose } from "./chart-endpoint-guard.js";
+import { findHoveredCandleMatch, findHeaderCandleCandidates, findEarlierHeaderCandidates, headerClearlyElsewhere, findHeaderMoment, providerFinalClose } from "./chart-endpoint-guard.js";
 import { fetchMarketReferenceReliably, usedBackupData, isDataFault, BACKUP_DATA_NOTE, shouldStopForMissingData, NO_DATA_MESSAGE } from "./market-data-retry.js";
 import { createPriceDataStatus } from "./price-data-status.js";
 import { biasHeadline, noWeaknessLine } from "./review-wording.js";
@@ -86,7 +86,9 @@ import {
   shouldMergeQualifiedSupplyDemandCluster,
 } from "./csa-entry-policy.js";
 import { buildVisiblePeriodFibonacciFrame, resolveCalendarPeriodDirection, resolveDeepRetracementDirectionOverride } from "./benchmark/weekly-fibonacci-policy.js";
-import { extractMt4PngMonthlyInventory, readMt4PriceAxisCalibration, readPeriodWickExtremesFromPixels } from "./chart-raster-reader.js";
+import { extractMt4PngMonthlyInventory, readMt4PriceAxisCalibration, readPeriodWickExtremesFromPixels, priceLineAt } from "./chart-raster-reader.js";
+import { measureReviewOrderLines } from "./order-line-reader.js";
+import { mergeCandles, findEntryCandle, replayChartDetection, planFromReview, buildEntryComparison } from "./entry-comparison.js";
 import { buildChartOverlay } from "./chart-overlay.js";
 import { buildCleanChart } from "./clean-chart.js";
 import { buildActivityProfile, describeActivityProfile } from "./activity-profile.js";
@@ -2988,10 +2990,13 @@ function sanitizeVisualReviewMarketPrices({
       ? visualReview.visibleMarkedLevels.slice(0, 12).map((item) => ({
           type: String(item?.type || "").toLowerCase(),
           description: safeUserText(item?.description || ""),
+          // An order line's label holds its ticket number and lot size, never a price.
           displayedPrice:
             nullablePositiveNumber(item?.displayedPrice) ||
-            extractNumericPriceFromLabel(item?.platformLabel) ||
-            extractNumericPriceFromLabel(item?.description),
+            (/^\s*#\d+/.test(String(item?.platformLabel || ""))
+              ? null
+              : extractNumericPriceFromLabel(item?.platformLabel) ||
+                extractNumericPriceFromLabel(item?.description)),
           approximatePrice: nullablePositiveNumber(item?.approximatePrice),
           platformLabel: String(item?.platformLabel || "").trim(),
           frameworkPeriodHint: safeUserText(
@@ -3024,10 +3029,13 @@ function sanitizeVisualReviewMarketPrices({
       ? visualReview.visibleHorizontalLines.slice(0, 16).map((item) => ({
           colour: String(item?.colour || "other").toLowerCase(),
           description: safeUserText(item?.description || ""),
+          // An order line's label holds its ticket number and lot size, never a price.
           displayedPrice:
             nullablePositiveNumber(item?.displayedPrice) ||
-            extractNumericPriceFromLabel(item?.platformLabel) ||
-            extractNumericPriceFromLabel(item?.description),
+            (/^\s*#\d+/.test(String(item?.platformLabel || ""))
+              ? null
+              : extractNumericPriceFromLabel(item?.platformLabel) ||
+                extractNumericPriceFromLabel(item?.description)),
           approximatePrice: nullablePositiveNumber(item?.approximatePrice),
           platformLabel: String(item?.platformLabel || "").trim(),
           frameworkPeriodHint: safeUserText(
@@ -9130,12 +9138,16 @@ function detectTicketOrderMarkup(levels = []) {
     const ticket = match[1];
     const kind = match[2].toLowerCase();
     const price =
+      // Measured from the line's own position on the screenshot (order-line-reader.js).
+      nullablePositiveNumber(level?.measuredPrice) ||
       nullablePositiveNumber(level?.displayedPrice) ||
       // The label holds only the ticket number, the kind and the lot size ("#489524810 tp"), never the
       // price. Reading a number from it returned the ticket as a take profit of 489524810.00 (chart 3010).
       extractNumericPriceFromLabel(String(level?.description || "").replace(/#\d+/g, " "));
     if (!tickets.has(ticket)) tickets.set(ticket, { ticket });
     const entry = tickets.get(ticket);
+    // An order line has no printed price, so one that could not be measured is only an estimate.
+    if (!nullablePositiveNumber(level?.measuredPrice)) entry.approximate = true;
     if (kind === "buy" || kind === "sell") {
       entry.direction = kind;
       entry.entryPrice = price;
@@ -29732,6 +29744,9 @@ function buildControlledFeedback({
     ...(Array.isArray(pillars.snapshot) && pillars.snapshot.length
       ? ["", pillars.snapshotTitle || "YOUR TRADE SO FAR:", ...pillars.snapshot.map((item) => `- ${item}`)]
       : []),
+    ...(facts?.entryComparison?.lines
+      ? ["", facts.entryComparison.title, ...facts.entryComparison.lines.map((item) => `- ${item}`)]
+      : []),
     // The date was not read from the chart: say whether it was found from the prices, or that the
     // review may be about the wrong day.
     ...(facts?.dateCheck ? ["", "DATE CHECK:", `- ${describeDateCheck(facts.dateCheck)}`] : []),
@@ -31866,9 +31881,46 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
     console.log(memoryLine(`after-analysis (started at ${Math.round(startedRss / 1048576)}MB)`));
   });
   next();
-}, upload.single("chart"), async (req, res) => {
+}, upload.single("chart"), (req, res) => runChartReview(req, res));
+
+// The plan the coach would have given just before the candle the trader entered on: the same review run again, as if the
+// chart had been uploaded at the candle before, with that candle's prices standing in for the picture. It runs as a
+// normal upload, not as "Exact historical time", which can read the direction differently (AUDUSD H1, 29 Oct 2026). No AI reads, and nothing is saved or
+// counted (req.entryPlanReplay can only be set here, never by a browser).
+async function reviewBeforeEntry({ req, chartDetection, candle, instrument, timeframe, timezone }) {
+  const time = String(candle.datetime).replace("T", " ");
+  let body = null;
+  const capture = {
+    status() { return this; },
+    set() { return this; },
+    json(value) { body = value; return this; },
+  };
+  await runChartReview({
+    file: req.file,
+    get: () => "",
+    entryPlanReplay: { chartDetection: replayChartDetection(chartDetection, candle) },
+    body: {
+      instrument,
+      pair: instrument,
+      timeframe,
+      analysisType: "pre-trade",
+      cutoffMode: "final_visible",
+      chartDate: time.slice(0, 10),
+      timezoneMode: "custom",
+      timezone,
+      browserTimezone: timezone,
+      forceFreshAnalysis: "true",
+      benchmarkPlan: "elite",
+      analysisFramework: "csa",
+    },
+  }, capture);
+  return body;
+}
+
+async function runChartReview(req, res) {
   try {
-    const benchmarkDryRun = isAuthorizedBenchmarkDryRun(req);
+    const replay = req.entryPlanReplay || null;
+    const benchmarkDryRun = replay ? true : isAuthorizedBenchmarkDryRun(req);
     const requestAuth = benchmarkDryRun
       ? {
           accessToken: "",
@@ -31912,6 +31964,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       plannedEntry = "",
       plannedStop = "",
       plannedTarget = "",
+      entryTime = "",
     } = req.body;
     // Optional: lets the review say how much of the account the trade risks.
     const submittedRiskInputs = {
@@ -31939,7 +31992,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       String(autoDetectContext || "").trim().toLowerCase() === "true";
     const benchmarkDiagnosticOnly =
       benchmarkDryRun &&
-      String(benchmarkDiagnosticSummaryOnly || "").trim().toLowerCase() === "true";
+      (Boolean(replay) || String(benchmarkDiagnosticSummaryOnly || "").trim().toLowerCase() === "true");
     const selectedStrategy = benchmarkDryRun
       ? {
           analysisFramework: "csa",
@@ -32041,7 +32094,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
     const chartValidationStartedAt =
       csaNowMs();
 
-    let chartDetection = await detectChartContextFromImage({ imageBase64, mimeType, submittedInstrument, selectedTimeframe: timeframe, selectedDateText, analysisType: mode });
+    let chartDetection = replay ? replay.chartDetection : await detectChartContextFromImage({ imageBase64, mimeType, submittedInstrument, selectedTimeframe: timeframe, selectedDateText, analysisType: mode });
 
     csaTimingLog(
       "chart_validation",
@@ -32826,9 +32879,21 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       return res.status(503).json({ success: false, errorType: "market_data_unavailable", error: NO_DATA_MESSAGE });
     }
 
-    // A header far from the last candle reviewed can mean the chart's end time was read too early (MetaTrader's
-    // header always shows the last candle). If a later candle showed exactly these four prices at some minute, the
-    // review runs up to that minute. HEADER_LATER_CANDLE=off turns it off.
+    // A header close that sits on the chart's own current-price line is the last candle's (MetaTrader draws that
+    // line, and its header never follows the pointer), so it is not treated as a hovered candle below.
+    // HEADER_PRICE_LINE=off turns this off.
+    const headerOnPriceLine =
+      String(process.env.HEADER_PRICE_LINE || "on").trim().toLowerCase() !== "off" &&
+      priceLineAt({
+        imageBase64,
+        calibration: chartDetection?.priceAxisCalibration,
+        price: chartDetection?.latestVisibleClose ?? chartDetection?.latestVisiblePrice,
+      });
+
+    // A header far from the last candle reviewed can mean the chart's end time was read wrongly (MetaTrader's
+    // header always shows the last candle). If a candle showed exactly these four prices at some minute, the
+    // review runs up to that minute. Later candles (HEADER_LATER_CANDLE=off turns that off) and, when the header
+    // is on the price line, the hours before the read time too.
     // Currency pairs only: their broker prices agree with the market data to about a pip. An index or gold broker
     // feed can sit many points away, and then the wrong candle can match (benchmark 2914, US30: a candle four hours
     // after the chart's end showed nearly the same prices).
@@ -32836,8 +32901,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       marketReference?.ok === true &&
       marketReference.dataProvider === "OANDA" &&
       forexPipSize(normalizedSymbol) !== null &&
-      normalizeCutoffMode(chartCutoff?.mode || "final_visible") === "final_visible" &&
-      String(process.env.HEADER_LATER_CANDLE || "on").trim().toLowerCase() !== "off"
+      normalizeCutoffMode(chartCutoff?.mode || "final_visible") === "final_visible"
     ) {
       const reviewedClose = providerFinalClose(marketReference.timeframeCandles || []);
       const header = {
@@ -32846,10 +32910,14 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
         low: chartDetection?.latestVisibleLow,
         close: chartDetection?.latestVisibleClose ?? chartDetection?.latestVisiblePrice,
       };
-      if (
-        reviewedClose !== null && Number(header.close) > 0 &&
-        Math.abs(Number(header.close) - reviewedClose) > getApprovedPriceTolerance(normalizedSymbol) * 3
-      ) {
+      const headerGap = reviewedClose !== null && Number(header.close) > 0
+        ? Math.abs(Number(header.close) - reviewedClose)
+        : 0;
+      const lookLater =
+        headerGap > getApprovedPriceTolerance(normalizedSymbol) * 3 &&
+        String(process.env.HEADER_LATER_CANDLE || "on").trim().toLowerCase() !== "off";
+      const lookEarlier = headerOnPriceLine && headerClearlyElsewhere(header.close, reviewedClose);
+      if (lookLater || lookEarlier) {
         try {
           const interval = getSupportedCsaTimeframeProfile(timeframe).interval;
           const request = {
@@ -32860,13 +32928,25 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             price: process.env.OANDA_PRICE_COMPONENT || "B",
           };
           const tolerance = Number(header.close) * 0.0002;
-          const laterData = await fetchLaterCandles({ ...request, interval, cutoff: chartCutoff.endDateTime, days: 2 });
-          const candidates = findHeaderCandleCandidates({
-            candles: [...laterData.candles, ...(laterData.forming ? [laterData.forming] : [])],
-            header,
-            after: chartCutoff.endDateTime,
-            tolerance,
-          });
+          const laterData = lookLater
+            ? await fetchLaterCandles({ ...request, interval, cutoff: chartCutoff.endDateTime, days: 2 })
+            : { candles: [] };
+          const candidates = [
+            ...findHeaderCandleCandidates({
+              candles: [...laterData.candles, ...(laterData.forming ? [laterData.forming] : [])],
+              header,
+              after: chartCutoff.endDateTime,
+              tolerance,
+            }),
+            ...(lookEarlier
+              ? findEarlierHeaderCandidates({
+                  candles: marketReference.timeframeCandles || [],
+                  header,
+                  until: chartCutoff.endDateTime,
+                  tolerance,
+                })
+              : []),
+          ];
           let found = null;
           for (const candle of FORMING_FINER[interval] ? candidates : []) {
             const end = formingBucketEnd(candle.datetime, interval);
@@ -32885,9 +32965,10 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             if (moment && (!found || moment.total < found.moment.total)) found = { candle, moment };
           }
           if (!found) {
-            console.log("[header-later-candle] no later candle showed the header prices: " + JSON.stringify({
+            console.log("[header-later-candle] no candle showed the header prices: " + JSON.stringify({
               header,
               after: chartCutoff.endDateTime,
+              earlierSearched: lookEarlier,
               checked: laterData.candles.length,
               candidates: candidates.map((c) => c.datetime),
             }));
@@ -32898,11 +32979,12 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             const readDate = resolvedAnalysisDate;
             const readReference = marketReference;
             const { open, high, low, close } = found.moment;
+            const earlier = laterDateTime < String(readCutoff.endDateTime);
             chartCutoff = {
               ...chartCutoff,
               endDateTime: laterDateTime,
               resolvedDate: at.slice(0, 10),
-              source: "chart-header-later-candle",
+              source: earlier ? "chart-header-earlier-candle" : "chart-header-later-candle",
               precision: "price-synchronized",
               exactVisibleCutoff: true,
               formingCandle: { datetime: found.candle.datetime, open, high, low, close },
@@ -32910,7 +32992,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             resolvedAnalysisDate = parseISODateOnly(chartCutoff.resolvedDate);
             marketReference = await requestMarketReference();
             if (marketReference?.ok === true) {
-              console.warn("[header-later-candle] end time was read too early, reviewing up to the header prices: " +
+              console.warn(`[header-later-candle] end time was read too ${earlier ? "late" : "early"}, reviewing up to the header prices: ` +
                 JSON.stringify({ read: readCutoff.endDateTime, now: laterDateTime, candle: chartCutoff.formingCandle }));
             } else {
               chartCutoff = readCutoff;
@@ -32948,7 +33030,13 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
         Number.isFinite(headerCloseValue) &&
         headerCloseValue > 0 &&
         Math.abs(headerCloseValue - providerNewestClose) > approvedTolerance * 3;
-      const hoveredCandle = headerFarFromProvider
+      if (headerFarFromProvider && headerOnPriceLine) {
+        console.log("[header-price-line] header close is on the chart's price line, so it is the last candle:", {
+          headerClose: headerCloseValue,
+          providerNewestClose,
+        });
+      }
+      const hoveredCandle = headerFarFromProvider && !headerOnPriceLine
         ? findHoveredCandleMatch({
             candles: marketReference.timeframeCandles || [],
             header: {
@@ -32961,7 +33049,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             excludeLast: 1,
           })
         : null;
-      if (headerFarFromProvider && !hoveredCandle) {
+      if (headerFarFromProvider && !headerOnPriceLine && !hoveredCandle) {
         console.warn("Chart header close is far from the provider's newest close and matches no older candle:", {
           headerClose: headerCloseValue,
           providerNewestClose,
@@ -33822,7 +33910,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
         focusedChartNativeFallback,
         visibleCurrentWeekFrame,
       ] = await Promise.all([
-        (providerOnlyForex || skipFocusedFallbackForCertifiedProvider || (providerInventoryAligned && !BENCHMARK_DRY_RUN_ENABLED))
+        (replay || providerOnlyForex || skipFocusedFallbackForCertifiedProvider || (providerInventoryAligned && !BENCHMARK_DRY_RUN_ENABLED))
           ? Promise.resolve(visualReview?.chartNativeEntryFallback || null)
           : extractFocusedChartNativeEntryFallback({
           imageBase64,
@@ -34701,7 +34789,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
     }
 
     const closeStackedLineStartedAt = csaNowMs();
-    const closeStackedLines = BENCHMARK_DRY_RUN_ENABLED
+    const closeStackedLines = BENCHMARK_DRY_RUN_ENABLED && !replay
       ? await readCloseStackedHorizontalLinesFromChart({
           imageBase64,
           mimeType,
@@ -34903,6 +34991,25 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       symbol: normalizedSymbol || submittedInstrument,
     });
 
+    // MetaTrader's order lines have no printed price, so they are read as whatever number is nearest. Their price is
+    // measured from the line's position instead. This stays after the steps above that rebuild the line list (which
+    // dropped the measured price, 2026-12-14) and before the trade is read from it. ORDER_LINE_MEASURE=off skips it.
+    if (String(process.env.ORDER_LINE_MEASURE || "on").trim().toLowerCase() !== "off") {
+      try {
+        const measurement = measureReviewOrderLines(visualReview, {
+          imageBase64,
+          calibration: chartDetection?.priceAxisCalibration,
+          currentPrice: chartDetection?.latestVisibleClose ?? chartDetection?.latestVisiblePrice,
+        });
+        visualReview = measurement.visualReview;
+        if (measurement.result) {
+          console.log("[order-lines] " + JSON.stringify(measurement.result));
+        }
+      } catch (error) {
+        console.warn("[order-lines] not measured:", error?.message || error);
+      }
+    }
+
     // Ticket-labeled order lines (e.g. "#44111581 sl") can arrive from the
     // dedicated independent line reader rather than the main visual-review
     // call, after mergeDedicatedFrameworkPriceMapIntoVisualReview above - the
@@ -35057,6 +35164,46 @@ ${(visualReview?.strategyMissingInformation || []).length
         setupScore,
         analysisType: mode,
       });
+
+    // Post-trade with the trader's order on the chart: their entry, stop and target beside the plan as it stood when
+    // they got in. A failure here never stops the review. ENTRY_COMPARISON=off turns it off.
+    const placedEntry = Number(analysisFacts?.executedOrder?.entryPrice);
+    if (
+      !replay && mode === "post-trade" && marketReference?.ok === true &&
+      analysisFacts?.trade?.visible === true && placedEntry > 0 &&
+      String(process.env.ENTRY_COMPARISON || "on").trim().toLowerCase() !== "off"
+    ) {
+      try {
+        const candles = mergeCandles(marketReference.impulseCandles, marketReference.timeframeCandles);
+        const typedTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(entryTime)) ? String(entryTime).slice(0, 16) : "";
+        const found = findEntryCandle({ candles, entryPrice: placedEntry, typedTime });
+        if (found) console.log("[entry-comparison] rerunning the review as of the candle before the entry:", found.previous.datetime);
+        const plan = found
+          ? planFromReview(await reviewBeforeEntry({
+              req,
+              chartDetection,
+              candle: found.previous,
+              instrument: submittedInstrument,
+              timeframe,
+              timezone: marketReference.timezone || resolvedTimezone,
+            }))
+          : null;
+        // Marked even when it cannot be made, so today's areas are not used to judge an earlier entry.
+        analysisFacts.entryComparison = plan
+          ? buildEntryComparison({
+              order: analysisFacts.executedOrder, plan, found, candles,
+              symbol: analysisFacts?.instrument || submittedInstrument, typedTime,
+              zone: marketReference.timezone || resolvedTimezone,
+            })
+          : { unavailable: true };
+        console.log("[entry-comparison] " + JSON.stringify({
+          entryCandle: found?.candle?.datetime || null, basis: found?.basis || null, typedTime: typedTime || null, plan,
+        }));
+      } catch (error) {
+        analysisFacts.entryComparison = { unavailable: true };
+        console.warn("[entry-comparison] not made:", error?.message || error);
+      }
+    }
 
     const finalFeedback = buildControlledFeedback({
       facts: analysisFacts,
@@ -35552,7 +35699,7 @@ ${(visualReview?.strategyMissingInformation || []).length
       details: error.message,
     });
   }
-});
+}
 
 process.on("uncaughtException", (error) => console.error("Uncaught exception:", error));
 process.on("unhandledRejection", (reason) => console.error("Unhandled rejection:", reason));

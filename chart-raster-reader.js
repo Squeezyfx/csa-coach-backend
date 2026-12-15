@@ -395,6 +395,40 @@ export function priceAtCalibratedY(calibration, y) {
   return firstPrice + (Number(y) - firstY) / (lastY - firstY) * (lastPrice - firstPrice);
 }
 
+// Whether the chart draws its current-price line (right across the plot) where the scale puts `price`. MetaTrader
+// draws that line at the last candle's close, so a header close sitting on it is the last candle's header, not the
+// one under the mouse pointer. false whenever it cannot be told (no tick-mark scale, another image size).
+export function priceLineAt({ imageBase64, calibration, price } = {}) {
+  if (calibration?.source !== "price_axis_tick_marks" || !(Number(price) > 0)) return false;
+  let image;
+  try {
+    image = decodePng8(Buffer.from(String(imageBase64 || ""), "base64"));
+  } catch {
+    return false;
+  }
+  if (!image || image.width !== calibration.imageWidth || image.height !== calibration.imageHeight) return false;
+  const right = calibration.plotRight;
+  const bottom = calibration.plotBottom;
+  const expected = yAtCalibratedPrice(calibration, Number(price));
+  // The plot's own top and bottom borders also cross the whole width.
+  if (expected === null || expected < 4 || expected > bottom - 4) return false;
+  const colourAt = (x, y) => {
+    const index = (y * image.width + x) * 4;
+    return (image.pixels[index] << 16) | (image.pixels[index + 1] << 8) | image.pixels[index + 2];
+  };
+  const counts = new Map();
+  for (let y = 0; y < bottom; y += 5) {
+    for (let x = 0; x < right; x += 5) counts.set(colourAt(x, y), (counts.get(colourAt(x, y)) || 0) + 1);
+  }
+  const background = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  for (let y = Math.round(expected) - 2; y <= Math.round(expected) + 2; y += 1) {
+    let drawn = 0;
+    for (let x = 0; x < right; x += 1) if (colourAt(x, y) !== background) drawn += 1;
+    if (drawn >= right * 0.9) return true;
+  }
+  return false;
+}
+
 /**
  * Reads each period's high/low directly from candle wick pixels instead of
  * trusting a vision estimate, which can snap to the nearest printed axis
