@@ -88,7 +88,7 @@ import {
 import { buildVisiblePeriodFibonacciFrame, resolveCalendarPeriodDirection, resolveDeepRetracementDirectionOverride } from "./benchmark/weekly-fibonacci-policy.js";
 import { extractMt4PngMonthlyInventory, readMt4PriceAxisCalibration, readPeriodWickExtremesFromPixels, priceLineAt } from "./chart-raster-reader.js";
 import { measureReviewOrderLines } from "./order-line-reader.js";
-import { mergeCandles, findEntryCandle, replayChartDetection, planFromReview, buildEntryComparison } from "./entry-comparison.js";
+import { mergeCandles, findEntryCandle, findApproachStart, reachedPlan, rejectedBeyondZone, replayChartDetection, planFromReview, buildEntryComparison } from "./entry-comparison.js";
 import { buildChartOverlay } from "./chart-overlay.js";
 import { buildCleanChart } from "./clean-chart.js";
 import { buildActivityProfile, describeActivityProfile } from "./activity-profile.js";
@@ -21797,7 +21797,7 @@ function logEntrySelectionAudit({
     const audit = diagnostics.transparencyAudit || {};
     const fib = audit.fibonacciAudit || {};
     const candidates = Array.isArray(audit.candidateEvaluationAudit) ? audit.candidateEvaluationAudit : [];
-    console.log("CSA ENTRY SELECTION AUDIT: " + JSON.stringify({
+    const record = {
       symbol,
       timeframe,
       direction,
@@ -21853,7 +21853,9 @@ function logEntrySelectionAudit({
         outsideIdealZone: area.outsideIdealZone === true,
         chartReconciled: area.chartReconciled === true,
       })),
-    }));
+    };
+    console.log("CSA ENTRY SELECTION AUDIT: " + JSON.stringify(record));
+    return record;
   } catch (error) {
     console.log("CSA ENTRY SELECTION AUDIT failed: " + (error?.message || error));
   }
@@ -26739,6 +26741,7 @@ function buildValidatedAnalysisFacts({
   riskInputs = null,
   plannedTrade = null,
   firstHourRolledBack = false,
+  onSelectionAudit = null,
 }) {
   const fallbackPreferredArea =
     visualReview?.preferredEntryArea &&
@@ -27232,7 +27235,7 @@ function buildValidatedAnalysisFacts({
     axisTickPrices: chartDetection?.priceAxisTicks,
   });
 
-  logEntrySelectionAudit({
+  const selectionAudit = logEntrySelectionAudit({
     rankedAreaResult,
     structuralReferenceAreas,
     direction: lockedMarketState.direction,
@@ -27243,6 +27246,7 @@ function buildValidatedAnalysisFacts({
     symbol: submittedInstrument,
     timeframe,
   });
+  onSelectionAudit?.(selectionAudit);
 
   // The price map matched the trader's drawn lines before the final direction and entries were
   // known. Compare the ones it left unmatched with the areas this review ended up with.
@@ -31895,10 +31899,11 @@ async function reviewBeforeEntry({ req, chartDetection, candle, instrument, time
     set() { return this; },
     json(value) { body = value; return this; },
   };
+  const replayInput = { chartDetection: replayChartDetection(chartDetection, candle) };
   await runChartReview({
     file: req.file,
     get: () => "",
-    entryPlanReplay: { chartDetection: replayChartDetection(chartDetection, candle) },
+    entryPlanReplay: replayInput,
     body: {
       instrument,
       pair: instrument,
@@ -31914,7 +31919,7 @@ async function reviewBeforeEntry({ req, chartDetection, candle, instrument, time
       analysisFramework: "csa",
     },
   }, capture);
-  return body;
+  return { body, audit: replayInput.selectionAudit || null };
 }
 
 async function runChartReview(req, res) {
@@ -35106,6 +35111,8 @@ ${(visualReview?.strategyMissingInformation || []).length
     const setupScore = setupScoreMatch ? Number(setupScoreMatch[1]) : 0;
 
     const analysisFacts = buildValidatedAnalysisFacts({
+      // The entry-time run keeps its zone and levels for the post-trade comparison. Never part of a response.
+      onSelectionAudit: replay ? (audit) => { replay.selectionAudit = audit; } : null,
       visualReview,
       marketReference,
       chartDetection,
@@ -35178,26 +35185,42 @@ ${(visualReview?.strategyMissingInformation || []).length
         const typedTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(entryTime)) ? String(entryTime).slice(0, 16) : "";
         const found = findEntryCandle({ candles, entryPrice: placedEntry, typedTime });
         if (found) console.log("[entry-comparison] rerunning the review as of the candle before the entry:", found.previous.datetime);
-        const plan = found
-          ? planFromReview(await reviewBeforeEntry({
-              req,
-              chartDetection,
-              candle: found.previous,
-              instrument: submittedInstrument,
-              timeframe,
-              timezone: marketReference.timezone || resolvedTimezone,
-            }))
-          : null;
+        const replayAt = (candle) => reviewBeforeEntry({
+          req,
+          chartDetection,
+          candle,
+          instrument: submittedInstrument,
+          timeframe,
+          timezone: marketReference.timezone || resolvedTimezone,
+        });
+        const before = found ? await replayAt(found.previous) : null;
+        const plan = before ? planFromReview(before.body) : null;
+        let reached = null;
+        let rejected = null;
+        if (plan) {
+          const side = analysisFacts.executedOrder.direction;
+          const start = findApproachStart({ candles, index: found.index, side });
+          rejected = rejectedBeyondZone({ candles, from: start, to: found.index, side, entry: placedEntry, audit: before.audit });
+          // A second run where the move began, for the areas price had gone through by the entry.
+          if (start < found.index - 1) {
+            try {
+              const earlier = planFromReview((await replayAt(candles[start])).body);
+              reached = reachedPlan({ candles, from: start, to: found.index, plan: earlier, side, entry: placedEntry });
+            } catch (error) {
+              console.warn("[entry-comparison] earlier areas not checked:", error?.message || error);
+            }
+          }
+        }
         // Marked even when it cannot be made, so today's areas are not used to judge an earlier entry.
         analysisFacts.entryComparison = plan
           ? buildEntryComparison({
-              order: analysisFacts.executedOrder, plan, found, candles,
+              order: analysisFacts.executedOrder, plan, found, candles, reached, rejected,
               symbol: analysisFacts?.instrument || submittedInstrument, typedTime,
               zone: marketReference.timezone || resolvedTimezone,
             })
           : { unavailable: true };
         console.log("[entry-comparison] " + JSON.stringify({
-          entryCandle: found?.candle?.datetime || null, basis: found?.basis || null, typedTime: typedTime || null, plan,
+          entryCandle: found?.candle?.datetime || null, basis: found?.basis || null, typedTime: typedTime || null, plan, reached, rejected,
         }));
       } catch (error) {
         analysisFacts.entryComparison = { unavailable: true };
