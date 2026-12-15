@@ -31872,8 +31872,9 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
   next();
 }, upload.single("chart"), (req, res) => runChartReview(req, res));
 
-// The plan the coach would have given just before the candle the trader entered on: the same review run again, cut off
-// at the candle before, with that candle's prices standing in for the chart. No AI reads, and nothing is saved or
+// The plan the coach would have given just before the candle the trader entered on: the same review run again, as if the
+// chart had been uploaded at the candle before, with that candle's prices standing in for the picture. It runs as a
+// normal upload, not as "Exact historical time", which can read the direction differently (AUDUSD H1, 29 Oct 2026). No AI reads, and nothing is saved or
 // counted (req.entryPlanReplay can only be set here, never by a browser).
 async function reviewBeforeEntry({ req, chartDetection, candle, instrument, timeframe, timezone }) {
   const time = String(candle.datetime).replace("T", " ");
@@ -31892,9 +31893,8 @@ async function reviewBeforeEntry({ req, chartDetection, candle, instrument, time
       pair: instrument,
       timeframe,
       analysisType: "pre-trade",
-      cutoffMode: "exact",
+      cutoffMode: "final_visible",
       chartDate: time.slice(0, 10),
-      cutoffTime: time.slice(11, 16) || "00:00",
       timezoneMode: "custom",
       timezone,
       browserTimezone: timezone,
@@ -35128,6 +35128,7 @@ ${(visualReview?.strategyMissingInformation || []).length
           ? buildEntryComparison({
               order: analysisFacts.executedOrder, plan, found, candles,
               symbol: analysisFacts?.instrument || submittedInstrument, typedTime,
+              zone: marketReference.timezone || resolvedTimezone,
             })
           : { unavailable: true };
         console.log("[entry-comparison] " + JSON.stringify({

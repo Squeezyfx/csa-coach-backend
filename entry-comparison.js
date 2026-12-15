@@ -170,7 +170,7 @@ const times = (reward, risk) => `${(reward / risk).toFixed(1)} times`;
 
 // The section of the review, plus what the rest of the coaching needs to judge the trade as of the entry.
 // Each row reads "Label: you X · framework Y", which the page turns into a table.
-export function buildEntryComparison({ order, plan, found, candles, symbol = "", typedTime = "" }) {
+export function buildEntryComparison({ order, plan, found, candles, symbol = "", typedTime = "", zone = "" }) {
   const side = order.direction;
   const sell = side === "sell";
   const entry = Number(order.entryPrice);
@@ -192,6 +192,9 @@ export function buildEntryComparison({ order, plan, found, candles, symbol = "",
       ? `Price was not at your entry around ${describeTime(typedTime)}, so this compares as of ${when}, the last time it was.`
       : `Compared as of ${when}, the last time price was at your entry. If you entered at another time, add it and run again.`,
   ];
+
+  // The chart's own clock is often hours from these, so the zone is named.
+  if (zone) lines[0] += ` Times here are ${zone} time.`;
 
   const riskDist = stop !== null && (sell ? stop > entry : stop < entry) ? Math.abs(stop - entry) : null;
   const rewardDist = target !== null && (sell ? target < entry : target > entry) ? Math.abs(target - entry) : null;
