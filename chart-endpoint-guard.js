@@ -56,6 +56,22 @@ export function findHeaderCandleCandidates({ candles = [], header = {}, after = 
     .slice(0, limit);
 }
 
+// The end time can also be read too late: a broker clock ahead of the trader's own (USDCHF H1, 14 Dec 2026: the
+// header's candle was an hour before the end time read). Step 1 for the candles in the `hours` up to that time.
+export function findEarlierHeaderCandidates({ candles = [], header = {}, until = "", hours = 12, tolerance = 0, limit = 4 } = {}) {
+  const text = stamp(until);
+  const end = Date.parse(text.length > 10 ? `${text.replace(" ", "T")}Z` : `${text}T00:00:00Z`);
+  if (!Number.isFinite(end)) return [];
+  const from = new Date(end - hours * 3600000).toISOString().slice(0, 19).replace("T", " ");
+  return findHeaderCandleCandidates({
+    candles: (Array.isArray(candles) ? candles : []).filter((c) => stamp(c?.datetime) <= stamp(until)),
+    header,
+    after: from,
+    tolerance,
+    limit,
+  });
+}
+
 // Step 2: the minute at which the candle, built up from its finer candles, showed all four header values. That is
 // the proof: a candle that only happens to contain these prices has no such minute. Returns the candle as it stood
 // then, or null.

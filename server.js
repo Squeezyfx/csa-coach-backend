@@ -4,7 +4,7 @@ import { FORMING_FINER, formingBucketEnd, formingCandleNeedsRebuild, rebuildForm
 import { checkOandaConnection, fetchCandlesAfterCutoff, fetchLaterCandles, fetchOandaSeries, fetchRecentCandles, forexPipSize, oandaInstrument, isSyntheticInstrument, syntheticIndexTolerance } from "./oanda-data.js";
 import { chooseWatchReferences } from "./watch-references.js";
 import { courseTagUpdates, setCourseAccess, notifyIndicatorRequest, funnelStages, tagFunnelStage, shouldTagSignup } from "./ghl-access.js";
-import { findHoveredCandleMatch, findHeaderCandleCandidates, findHeaderMoment, providerFinalClose } from "./chart-endpoint-guard.js";
+import { findHoveredCandleMatch, findHeaderCandleCandidates, findEarlierHeaderCandidates, findHeaderMoment, providerFinalClose } from "./chart-endpoint-guard.js";
 import { fetchMarketReferenceReliably, usedBackupData, isDataFault, BACKUP_DATA_NOTE, shouldStopForMissingData, NO_DATA_MESSAGE } from "./market-data-retry.js";
 import { createPriceDataStatus } from "./price-data-status.js";
 import { biasHeadline, noWeaknessLine } from "./review-wording.js";
@@ -86,7 +86,7 @@ import {
   shouldMergeQualifiedSupplyDemandCluster,
 } from "./csa-entry-policy.js";
 import { buildVisiblePeriodFibonacciFrame, resolveCalendarPeriodDirection, resolveDeepRetracementDirectionOverride } from "./benchmark/weekly-fibonacci-policy.js";
-import { extractMt4PngMonthlyInventory, readMt4PriceAxisCalibration, readPeriodWickExtremesFromPixels } from "./chart-raster-reader.js";
+import { extractMt4PngMonthlyInventory, readMt4PriceAxisCalibration, readPeriodWickExtremesFromPixels, priceLineAt } from "./chart-raster-reader.js";
 import { buildChartOverlay } from "./chart-overlay.js";
 import { buildCleanChart } from "./clean-chart.js";
 import { buildActivityProfile, describeActivityProfile } from "./activity-profile.js";
@@ -32826,9 +32826,21 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       return res.status(503).json({ success: false, errorType: "market_data_unavailable", error: NO_DATA_MESSAGE });
     }
 
-    // A header far from the last candle reviewed can mean the chart's end time was read too early (MetaTrader's
-    // header always shows the last candle). If a later candle showed exactly these four prices at some minute, the
-    // review runs up to that minute. HEADER_LATER_CANDLE=off turns it off.
+    // A header close that sits on the chart's own current-price line is the last candle's (MetaTrader draws that
+    // line, and its header never follows the pointer), so it is not treated as a hovered candle below.
+    // HEADER_PRICE_LINE=off turns this off.
+    const headerOnPriceLine =
+      String(process.env.HEADER_PRICE_LINE || "on").trim().toLowerCase() !== "off" &&
+      priceLineAt({
+        imageBase64,
+        calibration: chartDetection?.priceAxisCalibration,
+        price: chartDetection?.latestVisibleClose ?? chartDetection?.latestVisiblePrice,
+      });
+
+    // A header far from the last candle reviewed can mean the chart's end time was read wrongly (MetaTrader's
+    // header always shows the last candle). If a candle showed exactly these four prices at some minute, the
+    // review runs up to that minute. Later candles (HEADER_LATER_CANDLE=off turns that off) and, when the header
+    // is on the price line, the hours before the read time too.
     // Currency pairs only: their broker prices agree with the market data to about a pip. An index or gold broker
     // feed can sit many points away, and then the wrong candle can match (benchmark 2914, US30: a candle four hours
     // after the chart's end showed nearly the same prices).
@@ -32836,8 +32848,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       marketReference?.ok === true &&
       marketReference.dataProvider === "OANDA" &&
       forexPipSize(normalizedSymbol) !== null &&
-      normalizeCutoffMode(chartCutoff?.mode || "final_visible") === "final_visible" &&
-      String(process.env.HEADER_LATER_CANDLE || "on").trim().toLowerCase() !== "off"
+      normalizeCutoffMode(chartCutoff?.mode || "final_visible") === "final_visible"
     ) {
       const reviewedClose = providerFinalClose(marketReference.timeframeCandles || []);
       const header = {
@@ -32846,10 +32857,14 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
         low: chartDetection?.latestVisibleLow,
         close: chartDetection?.latestVisibleClose ?? chartDetection?.latestVisiblePrice,
       };
-      if (
-        reviewedClose !== null && Number(header.close) > 0 &&
-        Math.abs(Number(header.close) - reviewedClose) > getApprovedPriceTolerance(normalizedSymbol) * 3
-      ) {
+      const headerGap = reviewedClose !== null && Number(header.close) > 0
+        ? Math.abs(Number(header.close) - reviewedClose)
+        : 0;
+      const lookLater =
+        headerGap > getApprovedPriceTolerance(normalizedSymbol) * 3 &&
+        String(process.env.HEADER_LATER_CANDLE || "on").trim().toLowerCase() !== "off";
+      const lookEarlier = headerOnPriceLine && headerGap > Number(header.close) * 0.0002;
+      if (lookLater || lookEarlier) {
         try {
           const interval = getSupportedCsaTimeframeProfile(timeframe).interval;
           const request = {
@@ -32860,13 +32875,25 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             price: process.env.OANDA_PRICE_COMPONENT || "B",
           };
           const tolerance = Number(header.close) * 0.0002;
-          const laterData = await fetchLaterCandles({ ...request, interval, cutoff: chartCutoff.endDateTime, days: 2 });
-          const candidates = findHeaderCandleCandidates({
-            candles: [...laterData.candles, ...(laterData.forming ? [laterData.forming] : [])],
-            header,
-            after: chartCutoff.endDateTime,
-            tolerance,
-          });
+          const laterData = lookLater
+            ? await fetchLaterCandles({ ...request, interval, cutoff: chartCutoff.endDateTime, days: 2 })
+            : { candles: [] };
+          const candidates = [
+            ...findHeaderCandleCandidates({
+              candles: [...laterData.candles, ...(laterData.forming ? [laterData.forming] : [])],
+              header,
+              after: chartCutoff.endDateTime,
+              tolerance,
+            }),
+            ...(lookEarlier
+              ? findEarlierHeaderCandidates({
+                  candles: marketReference.timeframeCandles || [],
+                  header,
+                  until: chartCutoff.endDateTime,
+                  tolerance,
+                })
+              : []),
+          ];
           let found = null;
           for (const candle of FORMING_FINER[interval] ? candidates : []) {
             const end = formingBucketEnd(candle.datetime, interval);
@@ -32885,9 +32912,10 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             if (moment && (!found || moment.total < found.moment.total)) found = { candle, moment };
           }
           if (!found) {
-            console.log("[header-later-candle] no later candle showed the header prices: " + JSON.stringify({
+            console.log("[header-later-candle] no candle showed the header prices: " + JSON.stringify({
               header,
               after: chartCutoff.endDateTime,
+              earlierSearched: lookEarlier,
               checked: laterData.candles.length,
               candidates: candidates.map((c) => c.datetime),
             }));
@@ -32898,11 +32926,12 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             const readDate = resolvedAnalysisDate;
             const readReference = marketReference;
             const { open, high, low, close } = found.moment;
+            const earlier = laterDateTime < String(readCutoff.endDateTime);
             chartCutoff = {
               ...chartCutoff,
               endDateTime: laterDateTime,
               resolvedDate: at.slice(0, 10),
-              source: "chart-header-later-candle",
+              source: earlier ? "chart-header-earlier-candle" : "chart-header-later-candle",
               precision: "price-synchronized",
               exactVisibleCutoff: true,
               formingCandle: { datetime: found.candle.datetime, open, high, low, close },
@@ -32910,7 +32939,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             resolvedAnalysisDate = parseISODateOnly(chartCutoff.resolvedDate);
             marketReference = await requestMarketReference();
             if (marketReference?.ok === true) {
-              console.warn("[header-later-candle] end time was read too early, reviewing up to the header prices: " +
+              console.warn(`[header-later-candle] end time was read too ${earlier ? "late" : "early"}, reviewing up to the header prices: ` +
                 JSON.stringify({ read: readCutoff.endDateTime, now: laterDateTime, candle: chartCutoff.formingCandle }));
             } else {
               chartCutoff = readCutoff;
@@ -32948,7 +32977,13 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
         Number.isFinite(headerCloseValue) &&
         headerCloseValue > 0 &&
         Math.abs(headerCloseValue - providerNewestClose) > approvedTolerance * 3;
-      const hoveredCandle = headerFarFromProvider
+      if (headerFarFromProvider && headerOnPriceLine) {
+        console.log("[header-price-line] header close is on the chart's price line, so it is the last candle:", {
+          headerClose: headerCloseValue,
+          providerNewestClose,
+        });
+      }
+      const hoveredCandle = headerFarFromProvider && !headerOnPriceLine
         ? findHoveredCandleMatch({
             candles: marketReference.timeframeCandles || [],
             header: {
@@ -32961,7 +32996,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
             excludeLast: 1,
           })
         : null;
-      if (headerFarFromProvider && !hoveredCandle) {
+      if (headerFarFromProvider && !headerOnPriceLine && !hoveredCandle) {
         console.warn("Chart header close is far from the provider's newest close and matches no older candle:", {
           headerClose: headerCloseValue,
           providerNewestClose,
