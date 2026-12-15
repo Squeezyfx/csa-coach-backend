@@ -704,26 +704,45 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     };
 
     // 1. Entry area -------------------------------------------------------
-    if (biasDir) {
-      if (biasDir === orderDir) {
+    // With a comparison (see entry-comparison.js) the entry is judged by the plan as it stood when the trader got
+    // in. Today's trend and areas are only known afterwards. When the entry time could not be placed, no area is
+    // judged at all.
+    const comparison = facts?.entryComparison?.lines ? facts.entryComparison : null;
+    const judgedSide = comparison ? comparison.planSide : biasDir;
+    if (judgedSide) {
+      const trend = comparison ? (judgedSide === "sell" ? "bearish" : "bullish") : facts.direction;
+      if (judgedSide === orderDir) {
         signals.trend = "with";
-        add(strengths, "entry", `Your ${word} matches the ${facts.direction} trend.`, "With the trend", {
-          priority: 0,
-        });
+        add(
+          strengths,
+          "entry",
+          comparison ? `Your ${word} matched the ${trend} trend at the time.` : `Your ${word} matches the ${trend} trend.`,
+          "With the trend",
+          { priority: 0 }
+        );
       } else {
         signals.trend = "against";
         add(
           weaknesses,
           "entry",
-          `Your ${word} goes against the ${facts.direction} trend.`,
+          comparison ? `Your ${word} went against the ${trend} trend at the time.` : `Your ${word} goes against the ${trend} trend.`,
           "Against the trend",
           { priority: 0, why: WHY.trend }
         );
       }
     }
 
-    const frameworkPrice = num(area?.authoritativeCenter);
-    if (hasValidatedArea && frameworkPrice !== null) {
+    const judgeArea = comparison
+      ? comparison.planSide === orderDir && num(comparison.planEntry) !== null
+      : !facts?.entryComparison && hasValidatedArea;
+    const frameworkPrice = num(comparison ? comparison.planEntry : area?.authoritativeCenter);
+    const levelName = comparison ? "coach's entry at the time" : "planned level";
+    if (comparison && num(comparison.planEntry) === null) {
+      add(weaknesses, "entry", "The coach had no entry at the time you took this trade.", "No planned entry at the time", {
+        priority: 0,
+      });
+    }
+    if (judgeArea && frameworkPrice !== null) {
       const closeEnough = Math.abs(entry - frameworkPrice) / frameworkPrice <= 0.0005;
       const betterPrice = isSell ? entry > frameworkPrice : entry < frameworkPrice;
       if (closeEnough) {
@@ -731,7 +750,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         add(
           strengths,
           "entry",
-          `Entry at ${at(entry)} is right at the planned level (${fmtPrice(frameworkPrice)}).`,
+          `Entry at ${at(entry)} is right at the ${levelName} (${fmtPrice(frameworkPrice)}).`,
           "At the planned level",
           { priority: 0 }
         );
@@ -740,7 +759,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         add(
           strengths,
           "entry",
-          `Entry at ${at(entry)} beat the planned level (${fmtPrice(frameworkPrice)}).`,
+          `Entry at ${at(entry)} beat the ${levelName} (${fmtPrice(frameworkPrice)}).`,
           "Better price than planned",
           { priority: 0 }
         );
@@ -749,7 +768,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         add(
           weaknesses,
           "entry",
-          `Entry at ${at(entry)} came before price reached the planned level (${fmtPrice(frameworkPrice)}).`,
+          `Entry at ${at(entry)} came before price reached the ${levelName} (${fmtPrice(frameworkPrice)}).`,
           "Entered before the planned level",
           { priority: 0, why: WHY.early }
         );
@@ -757,7 +776,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     }
 
     // 2. Entry trigger ----------------------------------------------------
-    const trigger = facts?.entryTrigger;
+    const trigger = comparison ? comparison.trigger : facts?.entryTrigger;
     if (trigger?.found) {
       signals.trigger = "found";
       const what =
@@ -1073,6 +1092,11 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     if (sl === null) {
       next.management =
         "First add a stop loss (see Exit). Then, once you are up about the size of your risk, move it to breakeven (your entry price).";
+    }
+
+    // "Keep your stop where it is" next to "move your stop to breakeven" contradicted itself (EURUSD H1, 15 Dec 2026).
+    if (next.management.startsWith("Consider moving your stop") && next.exit.includes("Keep your stop where it is.")) {
+      next.exit = next.exit.replace("Keep your stop where it is.", "").trim() || "Your stop is beyond a key level.";
     }
 
     // Where the trade stands right now, in one place: entry, stop, target and
