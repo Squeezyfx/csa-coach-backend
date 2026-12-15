@@ -87,6 +87,7 @@ import {
 } from "./csa-entry-policy.js";
 import { buildVisiblePeriodFibonacciFrame, resolveCalendarPeriodDirection, resolveDeepRetracementDirectionOverride } from "./benchmark/weekly-fibonacci-policy.js";
 import { extractMt4PngMonthlyInventory, readMt4PriceAxisCalibration, readPeriodWickExtremesFromPixels } from "./chart-raster-reader.js";
+import { mergeCandles, findEntryCandle, replayChartDetection, planFromReview, buildEntryComparison } from "./entry-comparison.js";
 import { buildChartOverlay } from "./chart-overlay.js";
 import { buildCleanChart } from "./clean-chart.js";
 import { buildActivityProfile, describeActivityProfile } from "./activity-profile.js";
@@ -29732,6 +29733,9 @@ function buildControlledFeedback({
     ...(Array.isArray(pillars.snapshot) && pillars.snapshot.length
       ? ["", pillars.snapshotTitle || "YOUR TRADE SO FAR:", ...pillars.snapshot.map((item) => `- ${item}`)]
       : []),
+    ...(facts?.entryComparison?.lines
+      ? ["", facts.entryComparison.title, ...facts.entryComparison.lines.map((item) => `- ${item}`)]
+      : []),
     // The date was not read from the chart: say whether it was found from the prices, or that the
     // review may be about the wrong day.
     ...(facts?.dateCheck ? ["", "DATE CHECK:", `- ${describeDateCheck(facts.dateCheck)}`] : []),
@@ -31866,9 +31870,46 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
     console.log(memoryLine(`after-analysis (started at ${Math.round(startedRss / 1048576)}MB)`));
   });
   next();
-}, upload.single("chart"), async (req, res) => {
+}, upload.single("chart"), (req, res) => runChartReview(req, res));
+
+// The plan the coach would have given just before the candle the trader entered on: the same review run again, cut off
+// at the candle before, with that candle's prices standing in for the chart. No AI reads, and nothing is saved or
+// counted (req.entryPlanReplay can only be set here, never by a browser).
+async function reviewBeforeEntry({ req, chartDetection, candle, instrument, timeframe, timezone }) {
+  const time = String(candle.datetime).replace("T", " ");
+  let body = null;
+  const capture = {
+    status() { return this; },
+    set() { return this; },
+    json(value) { body = value; return this; },
+  };
+  await runChartReview({
+    file: req.file,
+    get: () => "",
+    entryPlanReplay: { chartDetection: replayChartDetection(chartDetection, candle) },
+    body: {
+      instrument,
+      pair: instrument,
+      timeframe,
+      analysisType: "pre-trade",
+      cutoffMode: "exact",
+      chartDate: time.slice(0, 10),
+      cutoffTime: time.slice(11, 16) || "00:00",
+      timezoneMode: "custom",
+      timezone,
+      browserTimezone: timezone,
+      forceFreshAnalysis: "true",
+      benchmarkPlan: "elite",
+      analysisFramework: "csa",
+    },
+  }, capture);
+  return body;
+}
+
+async function runChartReview(req, res) {
   try {
-    const benchmarkDryRun = isAuthorizedBenchmarkDryRun(req);
+    const replay = req.entryPlanReplay || null;
+    const benchmarkDryRun = replay ? true : isAuthorizedBenchmarkDryRun(req);
     const requestAuth = benchmarkDryRun
       ? {
           accessToken: "",
@@ -31912,6 +31953,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       plannedEntry = "",
       plannedStop = "",
       plannedTarget = "",
+      entryTime = "",
     } = req.body;
     // Optional: lets the review say how much of the account the trade risks.
     const submittedRiskInputs = {
@@ -31939,7 +31981,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       String(autoDetectContext || "").trim().toLowerCase() === "true";
     const benchmarkDiagnosticOnly =
       benchmarkDryRun &&
-      String(benchmarkDiagnosticSummaryOnly || "").trim().toLowerCase() === "true";
+      (Boolean(replay) || String(benchmarkDiagnosticSummaryOnly || "").trim().toLowerCase() === "true");
     const selectedStrategy = benchmarkDryRun
       ? {
           analysisFramework: "csa",
@@ -32041,7 +32083,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
     const chartValidationStartedAt =
       csaNowMs();
 
-    let chartDetection = await detectChartContextFromImage({ imageBase64, mimeType, submittedInstrument, selectedTimeframe: timeframe, selectedDateText, analysisType: mode });
+    let chartDetection = replay ? replay.chartDetection : await detectChartContextFromImage({ imageBase64, mimeType, submittedInstrument, selectedTimeframe: timeframe, selectedDateText, analysisType: mode });
 
     csaTimingLog(
       "chart_validation",
@@ -33822,7 +33864,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
         focusedChartNativeFallback,
         visibleCurrentWeekFrame,
       ] = await Promise.all([
-        (providerOnlyForex || skipFocusedFallbackForCertifiedProvider || (providerInventoryAligned && !BENCHMARK_DRY_RUN_ENABLED))
+        (replay || providerOnlyForex || skipFocusedFallbackForCertifiedProvider || (providerInventoryAligned && !BENCHMARK_DRY_RUN_ENABLED))
           ? Promise.resolve(visualReview?.chartNativeEntryFallback || null)
           : extractFocusedChartNativeEntryFallback({
           imageBase64,
@@ -34701,7 +34743,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
     }
 
     const closeStackedLineStartedAt = csaNowMs();
-    const closeStackedLines = BENCHMARK_DRY_RUN_ENABLED
+    const closeStackedLines = BENCHMARK_DRY_RUN_ENABLED && !replay
       ? await readCloseStackedHorizontalLinesFromChart({
           imageBase64,
           mimeType,
@@ -35057,6 +35099,45 @@ ${(visualReview?.strategyMissingInformation || []).length
         setupScore,
         analysisType: mode,
       });
+
+    // Post-trade with the trader's order on the chart: their entry, stop and target beside the plan as it stood when
+    // they got in. A failure here never stops the review. ENTRY_COMPARISON=off turns it off.
+    const placedEntry = Number(analysisFacts?.executedOrder?.entryPrice);
+    if (
+      !replay && mode === "post-trade" && marketReference?.ok === true &&
+      analysisFacts?.trade?.visible === true && placedEntry > 0 &&
+      String(process.env.ENTRY_COMPARISON || "on").trim().toLowerCase() !== "off"
+    ) {
+      try {
+        const candles = mergeCandles(marketReference.impulseCandles, marketReference.timeframeCandles);
+        const typedTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(entryTime)) ? String(entryTime).slice(0, 16) : "";
+        const found = findEntryCandle({ candles, entryPrice: placedEntry, typedTime });
+        if (found) console.log("[entry-comparison] rerunning the review as of the candle before the entry:", found.previous.datetime);
+        const plan = found
+          ? planFromReview(await reviewBeforeEntry({
+              req,
+              chartDetection,
+              candle: found.previous,
+              instrument: submittedInstrument,
+              timeframe,
+              timezone: marketReference.timezone || resolvedTimezone,
+            }))
+          : null;
+        // Marked even when it cannot be made, so today's areas are not used to judge an earlier entry.
+        analysisFacts.entryComparison = plan
+          ? buildEntryComparison({
+              order: analysisFacts.executedOrder, plan, found, candles,
+              symbol: analysisFacts?.instrument || submittedInstrument, typedTime,
+            })
+          : { unavailable: true };
+        console.log("[entry-comparison] " + JSON.stringify({
+          entryCandle: found?.candle?.datetime || null, basis: found?.basis || null, typedTime: typedTime || null, plan,
+        }));
+      } catch (error) {
+        analysisFacts.entryComparison = { unavailable: true };
+        console.warn("[entry-comparison] not made:", error?.message || error);
+      }
+    }
 
     const finalFeedback = buildControlledFeedback({
       facts: analysisFacts,
@@ -35552,7 +35633,7 @@ ${(visualReview?.strategyMissingInformation || []).length
       details: error.message,
     });
   }
-});
+}
 
 process.on("uncaughtException", (error) => console.error("Uncaught exception:", error));
 process.on("unhandledRejection", (reason) => console.error("Unhandled rejection:", reason));
