@@ -72,6 +72,13 @@ export function findEarlierHeaderCandidates({ candles = [], header = {}, until =
   });
 }
 
+// Looking back is only for a header that plainly belongs to another candle. A broker's price and the market data's
+// differ by up to 0.09% on the same candle (16 benchmark charts), and a quiet earlier candle can then match all four
+// header values by chance: 2915 and 2918 were cut 3 and 11 hours short (15 Dec 2026). The real case, 3010, was 0.24%.
+export const headerClearlyElsewhere = (headerClose, reviewedClose) =>
+  Number(headerClose) > 0 && Number(reviewedClose) > 0 &&
+  Math.abs(Number(headerClose) - Number(reviewedClose)) > Number(headerClose) * 0.0012;
+
 // Step 2: the minute at which the candle, built up from its finer candles, showed all four header values. That is
 // the proof: a candle that only happens to contain these prices has no such minute. Returns the candle as it stood
 // then, or null.
