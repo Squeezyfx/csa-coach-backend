@@ -87,6 +87,7 @@ import {
 } from "./csa-entry-policy.js";
 import { buildVisiblePeriodFibonacciFrame, resolveCalendarPeriodDirection, resolveDeepRetracementDirectionOverride } from "./benchmark/weekly-fibonacci-policy.js";
 import { extractMt4PngMonthlyInventory, readMt4PriceAxisCalibration, readPeriodWickExtremesFromPixels, priceLineAt } from "./chart-raster-reader.js";
+import { measureReviewOrderLines } from "./order-line-reader.js";
 import { buildChartOverlay } from "./chart-overlay.js";
 import { buildCleanChart } from "./clean-chart.js";
 import { buildActivityProfile, describeActivityProfile } from "./activity-profile.js";
@@ -2988,10 +2989,13 @@ function sanitizeVisualReviewMarketPrices({
       ? visualReview.visibleMarkedLevels.slice(0, 12).map((item) => ({
           type: String(item?.type || "").toLowerCase(),
           description: safeUserText(item?.description || ""),
+          // An order line's label holds its ticket number and lot size, never a price.
           displayedPrice:
             nullablePositiveNumber(item?.displayedPrice) ||
-            extractNumericPriceFromLabel(item?.platformLabel) ||
-            extractNumericPriceFromLabel(item?.description),
+            (/^\s*#\d+/.test(String(item?.platformLabel || ""))
+              ? null
+              : extractNumericPriceFromLabel(item?.platformLabel) ||
+                extractNumericPriceFromLabel(item?.description)),
           approximatePrice: nullablePositiveNumber(item?.approximatePrice),
           platformLabel: String(item?.platformLabel || "").trim(),
           frameworkPeriodHint: safeUserText(
@@ -3024,10 +3028,13 @@ function sanitizeVisualReviewMarketPrices({
       ? visualReview.visibleHorizontalLines.slice(0, 16).map((item) => ({
           colour: String(item?.colour || "other").toLowerCase(),
           description: safeUserText(item?.description || ""),
+          // An order line's label holds its ticket number and lot size, never a price.
           displayedPrice:
             nullablePositiveNumber(item?.displayedPrice) ||
-            extractNumericPriceFromLabel(item?.platformLabel) ||
-            extractNumericPriceFromLabel(item?.description),
+            (/^\s*#\d+/.test(String(item?.platformLabel || ""))
+              ? null
+              : extractNumericPriceFromLabel(item?.platformLabel) ||
+                extractNumericPriceFromLabel(item?.description)),
           approximatePrice: nullablePositiveNumber(item?.approximatePrice),
           platformLabel: String(item?.platformLabel || "").trim(),
           frameworkPeriodHint: safeUserText(
@@ -9130,12 +9137,16 @@ function detectTicketOrderMarkup(levels = []) {
     const ticket = match[1];
     const kind = match[2].toLowerCase();
     const price =
+      // Measured from the line's own position on the screenshot (order-line-reader.js).
+      nullablePositiveNumber(level?.measuredPrice) ||
       nullablePositiveNumber(level?.displayedPrice) ||
       // The label holds only the ticket number, the kind and the lot size ("#489524810 tp"), never the
       // price. Reading a number from it returned the ticket as a take profit of 489524810.00 (chart 3010).
       extractNumericPriceFromLabel(String(level?.description || "").replace(/#\d+/g, " "));
     if (!tickets.has(ticket)) tickets.set(ticket, { ticket });
     const entry = tickets.get(ticket);
+    // An order line has no printed price, so one that could not be measured is only an estimate.
+    if (!nullablePositiveNumber(level?.measuredPrice)) entry.approximate = true;
     if (kind === "buy" || kind === "sell") {
       entry.direction = kind;
       entry.entryPrice = price;
@@ -34937,6 +34948,25 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       marketReference,
       symbol: normalizedSymbol || submittedInstrument,
     });
+
+    // MetaTrader's order lines have no printed price, so they are read as whatever number is nearest. Their price is
+    // measured from the line's position instead. This stays after the steps above that rebuild the line list (which
+    // dropped the measured price, 2026-12-14) and before the trade is read from it. ORDER_LINE_MEASURE=off skips it.
+    if (String(process.env.ORDER_LINE_MEASURE || "on").trim().toLowerCase() !== "off") {
+      try {
+        const measurement = measureReviewOrderLines(visualReview, {
+          imageBase64,
+          calibration: chartDetection?.priceAxisCalibration,
+          currentPrice: chartDetection?.latestVisibleClose ?? chartDetection?.latestVisiblePrice,
+        });
+        visualReview = measurement.visualReview;
+        if (measurement.result) {
+          console.log("[order-lines] " + JSON.stringify(measurement.result));
+        }
+      } catch (error) {
+        console.warn("[order-lines] not measured:", error?.message || error);
+      }
+    }
 
     // Ticket-labeled order lines (e.g. "#44111581 sl") can arrive from the
     // dedicated independent line reader rather than the main visual-review
