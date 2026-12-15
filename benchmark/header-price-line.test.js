@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { priceLineAt } from "../chart-raster-reader.js";
-import { findEarlierHeaderCandidates } from "../chart-endpoint-guard.js";
+import { findEarlierHeaderCandidates, headerClearlyElsewhere } from "../chart-endpoint-guard.js";
 
 // A light picture with a plot 520 wide and 320 high, and one line drawn across row `lineY` with the given runs.
 const WIDTH = 600;
@@ -81,4 +81,12 @@ test("a header on the price line is never replaced as a hovered candle", () => {
   const source = readFileSync(new URL("../server.js", import.meta.url), "utf8");
   assert.match(source, /const hoveredCandle = headerFarFromProvider && !headerOnPriceLine\s*\?/);
   assert.ok(source.indexOf("const headerOnPriceLine =") < source.indexOf("const lookEarlier = headerOnPriceLine"));
+});
+
+test("only a clear gap sends the review looking back for an earlier candle", () => {
+  assert.equal(headerClearlyElsewhere(0.82855, 0.82658), true); // 3010
+  assert.equal(headerClearlyElsewhere(0.80608, 0.80539), false); // 2912, ordinary broker difference
+  assert.equal(headerClearlyElsewhere(1.62539, 1.6245), false); // 2918
+  assert.equal(headerClearlyElsewhere(0.857, 0.85719), false); // 2915
+  assert.equal(headerClearlyElsewhere(0.857, null), false);
 });

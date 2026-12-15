@@ -4,7 +4,7 @@ import { FORMING_FINER, formingBucketEnd, formingCandleNeedsRebuild, rebuildForm
 import { checkOandaConnection, fetchCandlesAfterCutoff, fetchLaterCandles, fetchOandaSeries, fetchRecentCandles, forexPipSize, oandaInstrument, isSyntheticInstrument, syntheticIndexTolerance } from "./oanda-data.js";
 import { chooseWatchReferences } from "./watch-references.js";
 import { courseTagUpdates, setCourseAccess, notifyIndicatorRequest, funnelStages, tagFunnelStage, shouldTagSignup } from "./ghl-access.js";
-import { findHoveredCandleMatch, findHeaderCandleCandidates, findEarlierHeaderCandidates, findHeaderMoment, providerFinalClose } from "./chart-endpoint-guard.js";
+import { findHoveredCandleMatch, findHeaderCandleCandidates, findEarlierHeaderCandidates, headerClearlyElsewhere, findHeaderMoment, providerFinalClose } from "./chart-endpoint-guard.js";
 import { fetchMarketReferenceReliably, usedBackupData, isDataFault, BACKUP_DATA_NOTE, shouldStopForMissingData, NO_DATA_MESSAGE } from "./market-data-retry.js";
 import { createPriceDataStatus } from "./price-data-status.js";
 import { biasHeadline, noWeaknessLine } from "./review-wording.js";
@@ -32863,7 +32863,7 @@ app.post("/analyze-chart", analysisSlotMiddleware, (req, res, next) => {
       const lookLater =
         headerGap > getApprovedPriceTolerance(normalizedSymbol) * 3 &&
         String(process.env.HEADER_LATER_CANDLE || "on").trim().toLowerCase() !== "off";
-      const lookEarlier = headerOnPriceLine && headerGap > Number(header.close) * 0.0002;
+      const lookEarlier = headerOnPriceLine && headerClearlyElsewhere(header.close, reviewedClose);
       if (lookLater || lookEarlier) {
         try {
           const interval = getSupportedCsaTimeframeProfile(timeframe).interval;
