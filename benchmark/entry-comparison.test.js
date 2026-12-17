@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findEntryCandle, replayChartDetection, planFromReview, sinceEntry, planOutcome, buildEntryComparison, mergeCandles } from "../entry-comparison.js";
+import { findEntryCandle, findApproachStart, reachedPlan, rejectedBeyondZone, replayChartDetection, planFromReview, sinceEntry, planOutcome, buildEntryComparison, mergeCandles } from "../entry-comparison.js";
 import { assessTradePillars } from "../trade-pillars.js";
 
 const hour = (h) => `2026-12-09 ${String(h).padStart(2, "0")}:00:00`;
@@ -127,4 +127,68 @@ test("with a comparison the trade is judged by the plan at entry, not by today's
 test("when the entry could not be placed, today's area is not used to judge it", () => {
   const said = texts(assessTradePillars({ facts: facts({ entryComparison: { unavailable: true } }), ...today }));
   assert.ok(!said.includes("planned level"), said);
+});
+
+// A rally from the day's low: through the coach's 1.1352, on through 1.1371 (turned back), then the sell at 1.1358.
+const bar = (h, low, high, close) => ({ datetime: hour(h), open: low + 0.0001, high, low, close });
+const rally = [
+  bar(0, 1.1335, 1.1342, 1.1340),
+  bar(1, 1.1330, 1.1341, 1.1333),
+  bar(2, 1.1328, 1.1336, 1.1331),
+  bar(3, 1.1330, 1.1346, 1.1344),
+  bar(4, 1.1343, 1.1356, 1.1349),
+  bar(5, 1.1345, 1.1360, 1.1357),
+  bar(6, 1.1348, 1.1380, 1.1363),
+  bar(7, 1.1353, 1.1367, 1.1355),
+  bar(8, 1.1342, 1.1359, 1.1344),
+  bar(9, 1.1320, 1.1345, 1.1322),
+];
+const late = { direction: "sell", entryPrice: 1.1358, stopPrice: 1.1382, targetPrice: null };
+const earlier = { side: "sell", entry: 1.1352, backups: [], stop: 1.1372, targets: [1.1328, 1.1315] };
+const nothingAhead = { side: "sell", entry: null, backups: [], stop: null, targets: [] };
+const audit = { frame: { bandLow: 1.1337, bandHigh: 1.1354 }, candidates: [{ price: 1.1352 }, { price: 1.1371 }, { price: 1.1391 }] };
+
+test("the move into the entry starts at the day's furthest price on the other side", () => {
+  assert.equal(findApproachStart({ candles: rally, index: 8, side: "sell" }), 2);
+  assert.equal(findApproachStart({ candles: rally, index: 8, side: "buy" }), 6);
+});
+
+test("an area price had gone through on the way is compared, and followed from where it was made", () => {
+  const reached = reachedPlan({ candles: rally, from: 2, to: 8, plan: earlier, side: "sell", entry: 1.1358 });
+  assert.equal(reached.plan.entry, 1.1352);
+  assert.equal(reached.reachedAt, hour(4));
+  assert.equal(reachedPlan({ candles: rally, from: 2, to: 8, plan: earlier, side: "buy", entry: 1.1358 }), null);
+  assert.equal(reachedPlan({ candles: rally, from: 2, to: 8, plan: { ...earlier, entry: 1.14 }, side: "sell", entry: 1.1358 }), null);
+  const found = findEntryCandle({ candles: rally, entryPrice: 1.1358 });
+  const out = buildEntryComparison({ order: late, plan: nothingAhead, found, candles: rally, reached, symbol: "EURUSD" });
+  const said = out.lines.join("\n");
+  assert.ok(said.includes("Entry: you 1.13580 · coach 1.13520"), said);
+  assert.ok(said.includes("price had already reached the coach's sell area at 1.13520 (9 Dec, 04:00)"), said);
+  assert.ok(said.includes("The coach's plan from there: entered 9 Dec, 04:00, stopped out 9 Dec, 06:00."), said);
+  assert.equal(out.planEntry, 1.1352);
+});
+
+test("a level beyond the zone that turned price back is named, without saying where the zone comes from", () => {
+  const args = { candles: rally, from: 2, to: 8, side: "sell", entry: 1.1358, audit };
+  assert.equal(rejectedBeyondZone(args), 1.1371);
+  assert.equal(rejectedBeyondZone({ ...args, audit: null }), null);
+  assert.equal(rejectedBeyondZone({ ...args, side: "buy" }), null);
+  const found = findEntryCandle({ candles: rally, entryPrice: 1.1358 });
+  const said = buildEntryComparison({ order: late, plan: nothingAhead, found, candles: rally, rejected: 1.1371, symbol: "EURUSD" }).lines.join("\n");
+  assert.ok(said.includes("came after price was turned back from 1.13710"), said);
+  assert.ok(said.includes("sits above the zone the coach takes sells from"), said);
+  assert.ok(!/framework|monday|tuesday|61\.8|fib/i.test(said), said);
+});
+
+test("without a typed time, the move since entry and the entry candle are not judged", () => {
+  const found = findEntryCandle({ candles: rally, entryPrice: 1.1358 });
+  const out = buildEntryComparison({ order: late, plan: earlier, found, candles: rally, symbol: "EURUSD" });
+  const said = out.lines.join("\n");
+  assert.ok(!said.includes("Your trade since then"), said);
+  assert.ok(said.includes("Add the time you entered"), said);
+  assert.equal(out.trigger, null);
+  const typed = findEntryCandle({ candles: rally, entryPrice: 1.1358, typedTime: "2026-12-09T08:00" });
+  const known = buildEntryComparison({ order: late, plan: earlier, found: typed, candles: rally, symbol: "EURUSD", typedTime: "2026-12-09T08:00" });
+  assert.ok(known.lines.join("\n").includes("Your trade since then"));
+  assert.notEqual(known.trigger, null);
 });

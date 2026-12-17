@@ -72,6 +72,59 @@ export function findEntryCandle({ candles = [], entryPrice, typedTime = "" } = {
   return { index, candle: candles[index], previous: candles[index - 1], basis };
 }
 
+// Where the move into the entry began: the furthest price on the other side since the start of that day (at least the
+// last 8 candles). The plan made there still has the areas price went through on its way to the entry.
+export function findApproachStart({ candles = [], index, side }) {
+  if (!(index >= 1)) return null;
+  const day = stamp(candles[index].datetime).slice(0, 10);
+  let from = index;
+  while (from > 0 && stamp(candles[from - 1].datetime).slice(0, 10) === day) from -= 1;
+  from = Math.max(0, Math.min(from, index - 8));
+  const sell = side === "sell";
+  let start = from;
+  for (let i = from + 1; i < index; i += 1) {
+    if (sell ? Number(candles[i].low) < Number(candles[start].low) : Number(candles[i].high) > Number(candles[start].high)) start = i;
+  }
+  return start;
+}
+
+// An entry of the plan made at `from` that price got to by the entry candle, the one nearest the trader's. The first
+// run cannot list it: price had already gone through it, so it was no longer ahead.
+export function reachedPlan({ candles, from, to, plan, side, entry }) {
+  if (!plan || plan.entry === null || plan.side !== side) return null;
+  const sell = side === "sell";
+  const hits = [];
+  for (const price of [plan.entry, ...(plan.backups || [])]) {
+    for (let i = from + 1; i <= to; i += 1) {
+      if (sell ? Number(candles[i].high) >= price : Number(candles[i].low) <= price) {
+        hits.push({ price, index: i });
+        break;
+      }
+    }
+  }
+  if (!hits.length) return null;
+  hits.sort((a, b) => Math.abs(a.price - entry) - Math.abs(b.price - entry));
+  return { plan: { ...plan, entry: hits[0].price, backups: [] }, from, reachedAt: candles[hits[0].index].datetime };
+}
+
+// A level beyond the coach's zone that turned price back shortly before the entry: a fair reaction to trade from,
+// but not one the coach plans. `audit` is the first run's record of its zone and the levels it looked at.
+export function rejectedBeyondZone({ candles, from, to, side, entry, audit }) {
+  const sell = side === "sell";
+  const edge = positive(sell ? audit?.frame?.bandHigh : audit?.frame?.bandLow);
+  if (edge === null) return null;
+  const beyond = (price) => (sell ? price > edge && price > entry : price < edge && price < entry);
+  const turnedBack = (price) => {
+    for (let i = Math.max(from + 1, to - 6); i <= to; i += 1) {
+      const c = candles[i];
+      if (sell ? Number(c.high) >= price && Number(c.close) < price : Number(c.low) <= price && Number(c.close) > price) return true;
+    }
+    return false;
+  };
+  const levels = (audit.candidates || []).map((c) => positive(c.price)).filter((p) => p !== null && beyond(p) && turnedBack(p));
+  return levels.sort((a, b) => Math.abs(a - entry) - Math.abs(b - entry))[0] ?? null;
+}
+
 // What the second run is told it saw: a chart ending at `candle`, with that candle's own prices in the header and
 // nothing read from the picture that belongs to a later time.
 export function replayChartDetection(detection = {}, candle) {
@@ -170,7 +223,7 @@ const times = (reward, risk) => `${(reward / risk).toFixed(1)} times`;
 
 // The section of the review, plus what the rest of the coaching needs to judge the trade as of the entry.
 // Each row reads "Label: you X · framework Y", which the page turns into a table.
-export function buildEntryComparison({ order, plan, found, candles, symbol = "", typedTime = "", zone = "" }) {
+export function buildEntryComparison({ order, plan: ahead, found, candles, reached = null, rejected = null, symbol = "", typedTime = "", zone = "" }) {
   const side = order.direction;
   const sell = side === "sell";
   const entry = Number(order.entryPrice);
@@ -190,7 +243,7 @@ export function buildEntryComparison({ order, plan, found, candles, symbol = "",
         : `You gave ${typedCandle}. The nearest time price was at your entry is ${when}, so this compares as of then.`
       : found.basis === "typed_missed"
       ? `Price was not at your entry around ${describeTime(typedTime)}, so this compares as of ${when}, the last time it was.`
-      : `Compared as of ${when}, the last time price was at your entry. If you entered at another time, add it and run again.`,
+      : `Compared as of ${when}, the last time price was at your entry.`,
   ];
 
   // The chart's own clock is often hours from these, so the zone is named.
@@ -198,6 +251,9 @@ export function buildEntryComparison({ order, plan, found, candles, symbol = "",
 
   const riskDist = stop !== null && (sell ? stop > entry : stop < entry) ? Math.abs(stop - entry) : null;
   const rewardDist = target !== null && (sell ? target < entry : target > entry) ? Math.abs(target - entry) : null;
+  // An area price had already reached is compared instead when it is the nearer one to the trader's entry.
+  const useReached = Boolean(reached) && (ahead.entry === null || Math.abs(reached.plan.entry - entry) < Math.abs(ahead.entry - entry));
+  const plan = useReached ? reached.plan : ahead;
   const hasPlan = plan.entry !== null;
   const planRisk = hasPlan && plan.stop !== null ? Math.abs(plan.stop - plan.entry) : null;
   const finalTarget = hasPlan && plan.targets.length ? plan.targets[plan.targets.length - 1] : null;
@@ -221,28 +277,53 @@ export function buildEntryComparison({ order, plan, found, candles, symbol = "",
     ` · coach ${planRisk && finalTarget !== null ? times(Math.abs(plan.entry - finalTarget), planRisk) : "none"}`
   );
 
+  if (reached && reached.plan.entry !== ahead.entry) {
+    lines.push(`Before your entry, price had already reached the coach's ${word(side)} area at ${fmtPrice(reached.plan.entry)} (${describeTime(reached.reachedAt)}).`);
+  }
+  if (rejected !== null) {
+    lines.push(
+      `Your ${word(side)} came after price was turned back from ${fmtPrice(rejected)}, a fair level to react from. ` +
+      `It sits ${sell ? "above" : "below"} the zone the coach takes ${word(side)}s from, so the coach did not plan a trade there.`
+    );
+  }
+
+  // Without the trader's own time the entry candle is only the last one that reached the price, so how far price has
+  // moved since (always nothing on one side) and the candle they entered on cannot be judged.
+  const timeKnown = found.basis === "typed";
+  if (!timeKnown) {
+    lines.push(
+      found.basis === "typed_missed"
+        ? "The move since your entry and your entry candle are not checked, because price was not at your entry at the time you gave."
+        : "Add the time you entered to also see how far price moved for and against you, and to have your entry candle checked."
+    );
+  }
+
   const since = sinceEntry({ candles, index: found.index, side, entry, stop, target });
-  if (since.candles) {
+  if (timeKnown && since.candles) {
     let text = `Your trade since then: price went as far as ${distance(since.best)} your way and ${distance(since.worst)} against you.`;
     const touched = since.stopAt ? ["stop", since.stopAt] : since.targetAt ? ["take profit", since.targetAt] : null;
     if (touched) text += ` Price reached your ${touched[0]} on ${describeTime(touched[1])}. If your trade was still open after that, check the entry time.`;
     lines.push(text);
   }
-  const outcome = planOutcome({ candles, index: found.index, plan });
+  // A plan reached earlier is followed from where it was made, not from the trader's entry.
+  const outcome = planOutcome({ candles, index: useReached ? reached.from + 1 : found.index, plan });
   if (outcome) {
+    const lead = useReached ? "The coach's plan from there" : "The coach's plan since then";
     lines.push(
       !outcome.filledAt
-        ? "The coach's plan since then: price has not reached its entry."
+        ? `${lead}: price has not reached its entry.`
         : outcome.stopAt
-        ? `The coach's plan since then: entered ${describeTime(outcome.filledAt)}, stopped out ${describeTime(outcome.stopAt)}.`
+        ? `${lead}: entered ${describeTime(outcome.filledAt)}, stopped out ${describeTime(outcome.stopAt)}.`
         : outcome.targetAt
-        ? `The coach's plan since then: entered ${describeTime(outcome.filledAt)}, reached its first take profit ${describeTime(outcome.targetAt)}.`
-        : `The coach's plan since then: entered ${describeTime(outcome.filledAt)}, still open.`
+        ? `${lead}: entered ${describeTime(outcome.filledAt)}, reached its first take profit ${describeTime(outcome.targetAt)}.`
+        : `${lead}: entered ${describeTime(outcome.filledAt)}, still open.`
     );
   }
 
   // Five candles ending with the entry candle: the trigger has to be where the trader got in.
-  const trigger = detectEntryTrigger({ candles: candles.slice(Math.max(0, found.index - 4), found.index + 1), price: entry, direction: side });
+  const trigger = timeKnown
+    ? detectEntryTrigger({ candles: candles.slice(Math.max(0, found.index - 4), found.index + 1), price: entry, direction: side })
+    : null;
 
   return {
     title: "YOU VS THE COACH AT YOUR ENTRY:",
