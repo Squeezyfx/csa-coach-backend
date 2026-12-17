@@ -106,3 +106,18 @@ test("the server only changes the price when the check did not say keep", () => 
   assert.match(server, /if \(fix\.action !== "keep"\) chartDetection = \{/);
   assert.match(server, /axisScale: fix\.factor,/);
 });
+
+// USDINDEX H1, 2026-12-17: the reader got ticks 104 to 106 every 0.5; the price tag (106.554) sat over the 106.5 label.
+// The chart's plot really ran up to about 107. The price and the header (106.549 / 106.569 / 106.549 / 106.554) were
+// right and were dropped as "off the axis", which left the review with no data match and no entry.
+const dxyTicks = [106, 105.5, 105, 104.5, 104];
+
+test("a price tag just past the last label is on the chart, a price far away still is not", () => {
+  assert.equal(isOffScale(106.554, dxyTicks), false);
+  assert.equal(isOffScale(106.7, dxyTicks), false);
+  assert.equal(isOffScale(103.4, dxyTicks), false);
+  assert.equal(isOffScale(107.2, dxyTicks), true);
+  assert.equal(isOffScale(103.2, dxyTicks), true);
+  assert.equal(isOffScale(1065.54, dxyTicks), true);
+  assert.deepEqual(resolveOffScalePrice({ price: 106.554, ticks: dxyTicks, header: { open: 106.549, high: 106.569, low: 106.549, close: 106.554 } }), { action: "keep", factor: 1 });
+});

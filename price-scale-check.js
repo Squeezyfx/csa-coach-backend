@@ -30,13 +30,26 @@ export function priceAxisRange(ticks) {
   return { min, max, span: max - min, count: values.length };
 }
 
+// The room the chart has beyond its outermost labelled tick. The last-price tag sits on the axis and hides the label
+// next to it, and the plot runs past the last label, so on a short axis the price can be more than a fifth of the
+// span beyond the ticks that were read (USDINDEX H1 2026-12-17: ticks 104 to 106 every 0.5, price tag 106.554, the
+// 106.5 label hidden under it). A tick and a half is allowed there; a volume label is still hundreds of ticks away.
+export const SCALE_CHECK_TICKS_BEYOND = 1.5;
+
+function typicalTickStep(ticks) {
+  const sorted = [...new Set((Array.isArray(ticks) ? ticks : []).map(toNumber).filter((value) => Number.isFinite(value) && value > 0))].sort((a, b) => a - b);
+  const gaps = sorted.slice(1).map((value, index) => value - sorted[index]).sort((a, b) => a - b);
+  return gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0;
+}
+
 // True only when the price is clearly outside the chart's own axis. No usable axis, or no price, is never "off".
 export function isOffScale(price, ticks, { pad = SCALE_CHECK_PAD } = {}) {
   const value = toNumber(price);
   if (!Number.isFinite(value) || value <= 0) return false;
   const range = priceAxisRange(ticks);
   if (!range) return false;
-  return value < range.min - range.span * pad || value > range.max + range.span * pad;
+  const room = Math.max(range.span * pad, typicalTickStep(ticks) * SCALE_CHECK_TICKS_BEYOND);
+  return value < range.min - room || value > range.max + room;
 }
 
 // The reader sometimes writes a three-decimal label such as "104.000" as 104000 (SOLUSD H4, 2026-11-23: ticks 68000 to
