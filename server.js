@@ -88,7 +88,7 @@ import {
 import { buildVisiblePeriodFibonacciFrame, resolveCalendarPeriodDirection, resolveDeepRetracementDirectionOverride } from "./benchmark/weekly-fibonacci-policy.js";
 import { extractMt4PngMonthlyInventory, readMt4PriceAxisCalibration, readPeriodWickExtremesFromPixels, priceLineAt } from "./chart-raster-reader.js";
 import { measureReviewOrderLines } from "./order-line-reader.js";
-import { mergeCandles, findEntryCandle, replayChartDetection, planFromReview, buildEntryComparison } from "./entry-comparison.js";
+import { mergeCandles, findEntryCandle, findApproachStart, reachedPlan, rejectedBeyondZone, replayChartDetection, planFromReview, buildEntryComparison } from "./entry-comparison.js";
 import { buildChartOverlay } from "./chart-overlay.js";
 import { buildCleanChart } from "./clean-chart.js";
 import { buildActivityProfile, describeActivityProfile } from "./activity-profile.js";
@@ -101,6 +101,7 @@ import { chooseLegFrame } from "./leg-frame.js";
 import { isOffScale, resolveOffScalePrice } from "./price-scale-check.js";
 import { typedDateAccepted, typedDateCandidate } from "./typed-date-rescue.js";
 import { phaseContexts } from "./phase-context.js";
+import { entrySelectionDirection, alignedMarketState } from "./review-direction.js";
 import { slimResponseEnabled, toClientResponse, toJournalRecord } from "./client-response.js";
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
@@ -21797,7 +21798,7 @@ function logEntrySelectionAudit({
     const audit = diagnostics.transparencyAudit || {};
     const fib = audit.fibonacciAudit || {};
     const candidates = Array.isArray(audit.candidateEvaluationAudit) ? audit.candidateEvaluationAudit : [];
-    console.log("CSA ENTRY SELECTION AUDIT: " + JSON.stringify({
+    const record = {
       symbol,
       timeframe,
       direction,
@@ -21853,7 +21854,9 @@ function logEntrySelectionAudit({
         outsideIdealZone: area.outsideIdealZone === true,
         chartReconciled: area.chartReconciled === true,
       })),
-    }));
+    };
+    console.log("CSA ENTRY SELECTION AUDIT: " + JSON.stringify(record));
+    return record;
   } catch (error) {
     console.log("CSA ENTRY SELECTION AUDIT failed: " + (error?.message || error));
   }
@@ -26739,6 +26742,7 @@ function buildValidatedAnalysisFacts({
   riskInputs = null,
   plannedTrade = null,
   firstHourRolledBack = false,
+  onSelectionAudit = null,
 }) {
   const fallbackPreferredArea =
     visualReview?.preferredEntryArea &&
@@ -26784,7 +26788,7 @@ function buildValidatedAnalysisFacts({
     chartDetection
   );
 
-  const historicalPhase =
+  let historicalPhase =
     deriveAuthoritativeCsaHistoricalPhase({
       marketReference,
       symbol: submittedInstrument,
@@ -27111,7 +27115,7 @@ function buildValidatedAnalysisFacts({
    * opposite regime. Otherwise downstream feedback can still say "bearish
    * breakdown" while the resolved direction is bullish.
    */
-  const effectiveBreakoutState =
+  let effectiveBreakoutState =
     finalVisibleMode &&
     ["bullish", "bearish"].includes(
       currentStructureRegime.direction
@@ -27135,7 +27139,7 @@ function buildValidatedAnalysisFacts({
         }
       : breakoutState;
 
-  const effectiveTransitionState =
+  let effectiveTransitionState =
     finalVisibleMode &&
     ["bullish", "bearish"].includes(
       currentStructureRegime.direction
@@ -27158,7 +27162,7 @@ function buildValidatedAnalysisFacts({
         }
       : transitionState;
 
-  const effectivePhase =
+  let effectivePhase =
     finalVisibleMode &&
     currentStructureRegime?.phase
       ? currentStructureRegime.phase
@@ -27186,6 +27190,50 @@ function buildValidatedAnalysisFacts({
       extractLastMarketPrice(marketReference) ||
       asPositiveNumber(chartDetection?.latestVisiblePrice) ||
       asPositiveNumber(visualReview?.latestVisiblePrice);
+
+  // One direction per review: the headline, the Buy/Sell labels, the stop and the targets follow the
+  // direction the entries are picked with (review-direction.js). ONE_DIRECTION=off turns this off.
+  const aligned = String(process.env.ONE_DIRECTION || "on").toLowerCase() === "off"
+    ? null
+    : alignedMarketState({
+        previous: direction,
+        direction: entrySelectionDirection({
+          sharedFramework: visualReview?.chartNativeEntryFallback?.sharedFramework || null,
+          retracement: resolveDeepRetracementDirectionOverride({
+            periods: markIntradayOrder({ timeframe, periodInventory: marketReference?.dailyLevels, candles: marketReference?.timeframeCandles }),
+            currentPrice,
+          }),
+          direction,
+        }),
+      });
+  if (aligned) {
+    console.log("[one-direction] the review follows the direction its entries are picked with:", {
+      symbol: submittedInstrument,
+      timeframe,
+      from: direction,
+      to: aligned.direction,
+      phase: aligned.phase,
+    });
+    direction = aligned.direction;
+    historicalPhase = historicalPhase ? { ...historicalPhase, ...aligned } : historicalPhase;
+    currentStructureRegime.direction = aligned.direction;
+    currentStructureRegime.phase = aligned.phase;
+    currentStructureRegime.source = aligned.source;
+    effectiveBreakoutState = {
+      bullishBreakout: aligned.bullishBreakout,
+      bearishBreakdown: aligned.bearishBreakdown,
+      extended: false,
+      state: aligned.phase,
+      source: aligned.source,
+    };
+    effectiveTransitionState = {
+      bullishRecoveryAfterBreakdown: aligned.bullishRecoveryAfterBreakdown,
+      bearishPullbackAfterBreakout: aligned.bearishPullbackAfterBreakout,
+      state: aligned.phase,
+      source: aligned.source,
+    };
+    effectivePhase = aligned.phase;
+  }
 
   const lockedMarketState = Object.freeze({
     direction,
@@ -27232,7 +27280,7 @@ function buildValidatedAnalysisFacts({
     axisTickPrices: chartDetection?.priceAxisTicks,
   });
 
-  logEntrySelectionAudit({
+  const selectionAudit = logEntrySelectionAudit({
     rankedAreaResult,
     structuralReferenceAreas,
     direction: lockedMarketState.direction,
@@ -27243,6 +27291,7 @@ function buildValidatedAnalysisFacts({
     symbol: submittedInstrument,
     timeframe,
   });
+  onSelectionAudit?.(selectionAudit);
 
   // The price map matched the trader's drawn lines before the final direction and entries were
   // known. Compare the ones it left unmatched with the areas this review ended up with.
@@ -31895,10 +31944,11 @@ async function reviewBeforeEntry({ req, chartDetection, candle, instrument, time
     set() { return this; },
     json(value) { body = value; return this; },
   };
+  const replayInput = { chartDetection: replayChartDetection(chartDetection, candle) };
   await runChartReview({
     file: req.file,
     get: () => "",
-    entryPlanReplay: { chartDetection: replayChartDetection(chartDetection, candle) },
+    entryPlanReplay: replayInput,
     body: {
       instrument,
       pair: instrument,
@@ -31914,7 +31964,7 @@ async function reviewBeforeEntry({ req, chartDetection, candle, instrument, time
       analysisFramework: "csa",
     },
   }, capture);
-  return body;
+  return { body, audit: replayInput.selectionAudit || null };
 }
 
 async function runChartReview(req, res) {
@@ -35101,11 +35151,13 @@ ${(visualReview?.strategyMissingInformation || []).length
   ? visualReview.strategyMissingInformation.map((item) => `- ${item}`).join("\n")
   : "- Nothing important was missing."}`
         : cleanedBaseAnalysis;
-    const bias = marketReference.directionalBias || calculateCsaDirectionalBias([], normalizedSymbol, selectedTimeframeProfile);
+    let bias = marketReference.directionalBias || calculateCsaDirectionalBias([], normalizedSymbol, selectedTimeframeProfile);
     const setupScoreMatch = String(analysis).match(/Overall Setup Score:\s*\n- (\d+)\/10/i);
     const setupScore = setupScoreMatch ? Number(setupScoreMatch[1]) : 0;
 
     const analysisFacts = buildValidatedAnalysisFacts({
+      // The entry-time run keeps its zone and levels for the post-trade comparison. Never part of a response.
+      onSelectionAudit: replay ? (audit) => { replay.selectionAudit = audit; } : null,
       visualReview,
       marketReference,
       chartDetection,
@@ -35122,6 +35174,14 @@ ${(visualReview?.strategyMissingInformation || []).length
         chartCutoff.mode === "final_visible" && Boolean(chartCutoff.firstHourRolledBackFrom) &&
         String(process.env.FIRST_HOUR_IS_LIVE || "on").toLowerCase() !== "off",
     });
+
+    // The journal and the saved summary say the same direction as the review.
+    if (["bullish", "bearish"].includes(analysisFacts.direction) && bias.biasCode && bias.biasCode !== analysisFacts.direction &&
+        String(process.env.ONE_DIRECTION || "on").toLowerCase() !== "off") {
+      const label = analysisFacts.direction === "bullish" ? "Bullish" : "Bearish";
+      bias = { ...bias, bias: label, biasCode: analysisFacts.direction, traderBias: `The review reads this chart as ${label.toLowerCase()}.` };
+      marketReference.directionalBias = bias;
+    }
 
     // Replace any model-suggested entry areas with the deterministic CSA
     // selector result before saving or returning the visual review. This keeps
@@ -35178,26 +35238,42 @@ ${(visualReview?.strategyMissingInformation || []).length
         const typedTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(entryTime)) ? String(entryTime).slice(0, 16) : "";
         const found = findEntryCandle({ candles, entryPrice: placedEntry, typedTime });
         if (found) console.log("[entry-comparison] rerunning the review as of the candle before the entry:", found.previous.datetime);
-        const plan = found
-          ? planFromReview(await reviewBeforeEntry({
-              req,
-              chartDetection,
-              candle: found.previous,
-              instrument: submittedInstrument,
-              timeframe,
-              timezone: marketReference.timezone || resolvedTimezone,
-            }))
-          : null;
+        const replayAt = (candle) => reviewBeforeEntry({
+          req,
+          chartDetection,
+          candle,
+          instrument: submittedInstrument,
+          timeframe,
+          timezone: marketReference.timezone || resolvedTimezone,
+        });
+        const before = found ? await replayAt(found.previous) : null;
+        const plan = before ? planFromReview(before.body) : null;
+        let reached = null;
+        let rejected = null;
+        if (plan) {
+          const side = analysisFacts.executedOrder.direction;
+          const start = findApproachStart({ candles, index: found.index, side });
+          rejected = rejectedBeyondZone({ candles, from: start, to: found.index, side, entry: placedEntry, audit: before.audit });
+          // A second run where the move began, for the areas price had gone through by the entry.
+          if (start < found.index - 1) {
+            try {
+              const earlier = planFromReview((await replayAt(candles[start])).body);
+              reached = reachedPlan({ candles, from: start, to: found.index, plan: earlier, side, entry: placedEntry });
+            } catch (error) {
+              console.warn("[entry-comparison] earlier areas not checked:", error?.message || error);
+            }
+          }
+        }
         // Marked even when it cannot be made, so today's areas are not used to judge an earlier entry.
         analysisFacts.entryComparison = plan
           ? buildEntryComparison({
-              order: analysisFacts.executedOrder, plan, found, candles,
+              order: analysisFacts.executedOrder, plan, found, candles, reached, rejected,
               symbol: analysisFacts?.instrument || submittedInstrument, typedTime,
               zone: marketReference.timezone || resolvedTimezone,
             })
           : { unavailable: true };
         console.log("[entry-comparison] " + JSON.stringify({
-          entryCandle: found?.candle?.datetime || null, basis: found?.basis || null, typedTime: typedTime || null, plan,
+          entryCandle: found?.candle?.datetime || null, basis: found?.basis || null, typedTime: typedTime || null, plan, reached, rejected,
         }));
       } catch (error) {
         analysisFacts.entryComparison = { unavailable: true };

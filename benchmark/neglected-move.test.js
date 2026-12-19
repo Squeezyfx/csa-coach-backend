@@ -135,6 +135,6 @@ test('only M1-H1 charts, only days the candles cover, and the switch turns it of
 });
 
 test('the server gives the notes to every place that decides direction', () => {
-  assert.equal(serverSource.split('periods: markIntradayOrder({').length - 1, 2);
+  assert.equal(serverSource.split('periods: markIntradayOrder({').length - 1, 3); // the entry selector, the final-visible override and the one-direction check
   assert.ok(serverSource.includes('periodInventory: markIntradayOrder({ timeframe, periodInventory: selectedPeriodInventory'));
 });
