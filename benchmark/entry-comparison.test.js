@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findEntryCandle, findApproachStart, reachedPlan, rejectedBeyondZone, replayChartDetection, planFromReview, sinceEntry, planOutcome, buildEntryComparison, mergeCandles } from "../entry-comparison.js";
-import { assessTradePillars } from "../trade-pillars.js";
+import { findEntryCandle, findApproachStart, reachedPlan, rejectedBeyondZone, isBeyondZone, replayChartDetection, planFromReview, sinceEntry, planOutcome, buildEntryComparison, mergeCandles } from "../entry-comparison.js";
+import { assessTradePillars, scoreFromSignals } from "../trade-pillars.js";
 
 const hour = (h) => `2026-12-09 ${String(h).padStart(2, "0")}:00:00`;
 const candle = (h, low, high) => ({ datetime: hour(h), open: low + 0.0001, high, low, close: high - 0.0001 });
@@ -191,4 +191,34 @@ test("without a typed time, the move since entry and the entry candle are not ju
   const known = buildEntryComparison({ order: late, plan: earlier, found: typed, candles: rally, symbol: "EURUSD", typedTime: "2026-12-09T08:00" });
   assert.ok(known.lines.join("\n").includes("Your trade since then"));
   assert.notEqual(known.trigger, null);
+});
+
+test("an entry past the far edge of the zone is outside it, with the few-pips allowance", () => {
+  // AUDUSD H1, 29 Oct 2026: the zone to buy from was 0.70313 to 0.70452.
+  const audit = { frame: { bandLow: 0.70313, bandHigh: 0.70452, swingHigh: 0.70675, swingLow: 0.7009 } };
+  const buy = { side: "buy", audit, planned: [0.70392], symbol: "AUDUSD" };
+  assert.equal(isBeyondZone({ ...buy, entry: 0.70245 }), true);
+  assert.equal(isBeyondZone({ ...buy, entry: 0.7029 }), false, "a few pips under the edge still counts");
+  assert.equal(isBeyondZone({ ...buy, entry: 0.704 }), false);
+  assert.equal(isBeyondZone({ ...buy, entry: 0.70245, planned: [0.70248] }), false, "at the coach's own price");
+  assert.equal(isBeyondZone({ ...buy, entry: 0.70245, audit: null }), false);
+  // EURUSD H1, 30 Sep 2026: a sell at 1.13576 is inside 1.13414 to 1.13603.
+  const sellAudit = { frame: { bandLow: 1.13414, bandHigh: 1.13603, swingHigh: 1.13907, swingLow: 1.1311 } };
+  assert.equal(isBeyondZone({ side: "sell", entry: 1.13576, audit: sellAudit, symbol: "EURUSD" }), false);
+  assert.equal(isBeyondZone({ side: "sell", entry: 1.1371, audit: sellAudit, symbol: "EURUSD" }), true);
+});
+
+test("a price past the zone is not praised for beating the coach's entry", () => {
+  const entryComparison = { lines: ["x"], planSide: "sell", planEntry: 1.1302, beyondZone: true, trigger: null };
+  const run = assessTradePillars({ facts: facts({ entryComparison }), ...today });
+  const said = texts(run);
+  assert.ok(!said.includes("beat the"), said);
+  assert.ok(said.includes("is above the zone the coach takes sells from, so the coach did not plan a trade there"), said);
+  assert.equal(run.signals.plan, "beyond");
+  // With the trend and nothing for the price: C, where the price bonus made it a B.
+  const score = scoreFromSignals(run.signals);
+  assert.equal(score.entry, 65);
+  assert.match(score.entrySummary, /outside the planned zone/);
+  const inside = assessTradePillars({ facts: facts({ entryComparison: { ...entryComparison, beyondZone: false } }), ...today });
+  assert.equal(inside.signals.plan, "better");
 });

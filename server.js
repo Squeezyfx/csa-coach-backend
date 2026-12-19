@@ -29224,7 +29224,7 @@ function buildControlledFeedback({
   ) {
     addStrength(
       "entry",
-      `You marked the ${plainAreaTypeLabel(area.areaType)} area ${area.zoneText}, matching the framework's first area.`,
+      `You marked the ${plainAreaTypeLabel(area.areaType)} area ${area.zoneText}, matching the coach's first area.`,
       { short: "Your marked area matches" }
     );
   } else if (markedSingleEntryText) {
@@ -29261,7 +29261,7 @@ function buildControlledFeedback({
   ) {
     addWeakness(
       "entry",
-      `Your marked levels don't include the framework's first area, the ${areaText}.`,
+      `Your marked levels don't include the coach's first area, the ${areaText}.`,
       { short: "Marked levels miss the first area" }
     );
   }
@@ -29277,8 +29277,8 @@ function buildControlledFeedback({
     addWeakness(
       "entry",
       isPostTrade
-        ? "No entry area or entry point is marked on this chart, so your entry can't be compared with the framework's view. Mark your entry, stop loss and take profit to get feedback on your own trade."
-        : "Nothing is marked on this chart and no planned entry, stop or target was typed in, so only the framework's view is shown. Add them to get a check of your own plan.",
+        ? "No entry area or entry point is marked on this chart, so your entry can't be compared with the coach's view. Mark your entry, stop loss and take profit to get feedback on your own trade."
+        : "Nothing is marked on this chart and no planned entry, stop or target was typed in, so only the coach's view is shown. Add them to get a check of your own plan.",
       { short: isPostTrade ? "No entry marked" : "No plan marked yet" }
     );
   }
@@ -29316,7 +29316,7 @@ function buildControlledFeedback({
   if (!weeklyDataIncomplete && facts.entryAreaValidation?.passed === false) {
     addWeakness(
       "entry",
-      "No level passed the framework's checks, so none is safe to enter yet.",
+      "No level passed the coach's checks, so none is safe to enter yet.",
       { short: "No level passed the checks" }
     );
   }
@@ -35267,7 +35267,7 @@ ${(visualReview?.strategyMissingInformation || []).length
         // Marked even when it cannot be made, so today's areas are not used to judge an earlier entry.
         analysisFacts.entryComparison = plan
           ? buildEntryComparison({
-              order: analysisFacts.executedOrder, plan, found, candles, reached, rejected,
+              order: analysisFacts.executedOrder, plan, found, candles, reached, rejected, audit: before.audit,
               symbol: analysisFacts?.instrument || submittedInstrument, typedTime,
               zone: marketReference.timezone || resolvedTimezone,
             })

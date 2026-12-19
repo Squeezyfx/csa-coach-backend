@@ -143,3 +143,25 @@ test("when both entries are sensible there is no extra weakness, only the second
   assert.match(result.next.risk, /At Entry 2's stop, 0\.18 lots would risk \$49\.14 \(2% of your account\)\. That is a sensible size\./);
   assert.equal(result.weaknesses.filter((item) => item.pillar === "risk").length, 0);
 });
+
+test("when both entries share one stop, the idea is cancelled in one sentence", () => {
+  // EURUSD H1, 17 Dec 2026: both sells had their stop above the same key high.
+  const facts = {
+    instrument: "EURUSD",
+    direction: "bearish",
+    analysisType: "pre-trade",
+    trade: { visible: false },
+    executedOrder: null,
+    risk: {},
+    volatility: { avgRange: 0.0015 },
+    activeEntryAreas: [
+      { direction: "sell", authoritativeCenter: 1.07316 },
+      { direction: "sell", authoritativeCenter: 1.07371 },
+    ],
+    selectorDiagnostics: levels([1.07316, 1.07633, 1.06674]),
+  };
+  const { geometry, next } = assess(facts, { direction: "sell", authoritativeCenter: 1.07316, zoneLow: 1.07316, zoneHigh: 1.07316 });
+  assert.equal(geometry.backups[0].stop.toFixed(5), geometry.stop.toFixed(5));
+  assert.match(next.cancel, /^If a candle closes above 1\.07\d+, this sell idea is wrong\./);
+  assert.doesNotMatch(next.cancel, /Entry 2 is wrong/);
+});

@@ -754,6 +754,16 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
           "At the planned level",
           { priority: 0 }
         );
+      } else if (betterPrice && comparison?.beyondZone) {
+        // Past the far edge of the zone: a better number than the coach's, at a level the coach would not trade.
+        signals.plan = "beyond";
+        add(
+          weaknesses,
+          "entry",
+          `Entry at ${at(entry)} is ${isSell ? "above" : "below"} the zone the coach takes ${word}s from, so the coach did not plan a trade there.`,
+          "Outside the planned zone",
+          { priority: 0 }
+        );
       } else if (betterPrice) {
         signals.plan = "better";
         add(
@@ -1696,7 +1706,8 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         firstTarget !== null && (current === null || (isSell ? current > firstTarget : current < firstTarget));
       // With backup entries each stop retires its own entry; the last one retires the whole idea.
       const cancelStops = [{ order: 1, price: planStopInfo.price }, ...backupPlans.map((b) => ({ order: b.order, price: b.stopInfo.price }))];
-      const cancelText = backupPlans.length
+      const sameStop = cancelStops.every((stop) => fmtPrice(stop.price) === fmtPrice(planStopInfo.price));
+      const cancelText = backupPlans.length && !sameStop
         ? cancelStops
             .map(
               (stop, index) =>
@@ -1831,6 +1842,8 @@ export function scoreFromSignals(signals) {
   } else if (signals.plan === "early") {
     entry -= 10;
     entryNegatives.push("before price reached the planned level");
+  } else if (signals.plan === "beyond") {
+    entryNegatives.push("outside the planned zone");
   }
 
   if (signals.trigger === "found") {

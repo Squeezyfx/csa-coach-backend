@@ -154,11 +154,11 @@ test("two or more marked framework levels are credited together, one level is le
   const two = matchedFrameworkAreas(annotateMatchedLines(survivors, withPrices), 1.61656);
   assert.equal(
     markedAreasStrength(two, { label: plainLabel, format: fmt }),
-    "You marked two framework levels: the resistance-turned-support area around 1.60259 and the demand area around 1.59686."
+    "You marked two key levels: the resistance-turned-support area around 1.60259 and the demand area around 1.59686."
   );
   assert.equal(
     markedAreasStrength([...two, { price: 1.58578, areaType: "support" }], { label: plainLabel, format: fmt }),
-    "You marked three framework levels: the resistance-turned-support area around 1.60259, the demand area around 1.59686 and the support area around 1.58578."
+    "You marked three key levels: the resistance-turned-support area around 1.60259, the demand area around 1.59686 and the support area around 1.58578."
   );
   assert.equal(markedAreasStrength(two.slice(0, 1), { label: plainLabel, format: fmt }), "");
   assert.equal(markedAreasStrength([], { label: plainLabel, format: fmt }), "");
@@ -216,7 +216,7 @@ test("the live pre-trade shape marks the chart and credits both final areas", ()
   assert.equal(lineMarksArea(review.visibleMarkedLevels, 1.59683, 0.0001), true);
   assert.equal(
     markedAreasStrength(matchedFrameworkAreas(review.visibleMarkedLevels, 1.60261), { label: plainLabel, format: fmt }),
-    "You marked two framework levels: the resistance-turned-support area around 1.60226 and the demand area around 1.59683."
+    "You marked two key levels: the resistance-turned-support area around 1.60226 and the demand area around 1.59683."
   );
 });
 
@@ -242,7 +242,7 @@ test("the review pipeline uses these helpers", () => {
   assert.match(serverSource, /getExactLineMatchTolerances\(\{ marketReference, timeframe \}\)\.exactLabelTolerance/);
 });
 
-// AUDUSD H4, 2026-11-20 22:37 UTC: the trader's one drawn line (0.68536) sat on the framework's third entry area
+// AUDUSD H4, 2026-11-20 22:37 UTC: the trader's one drawn line (0.68536) sat on the coach's third entry area
 // (0.68538) and the feedback only said "You marked levels on the chart, which makes review easier."
 test("a marked level that is an entry area says which entry it is", () => {
   const entries = [{ authoritativeCenter: 0.67686 }, { authoritativeCenter: 0.67793 }, { authoritativeCenter: 0.68538 }];
@@ -251,9 +251,9 @@ test("a marked level that is an entry area says which entry it is", () => {
   assert.deepEqual(numbers, [3]);
   assert.equal(
     markedEntryStrength(marked, numbers, { label: plainLabel, format: fmt }),
-    "You marked the resistance-turned-support area around 0.68538, which is the framework's third entry area (Entry 3)."
+    "You marked the resistance-turned-support area around 0.68538, which is the coach's third entry area (Entry 3)."
   );
-  assert.match(markedEntryStrength(marked, [1], { label: plainLabel, format: fmt }), /framework's first entry area \(Entry 1\)/);
+  assert.match(markedEntryStrength(marked, [1], { label: plainLabel, format: fmt }), /coach's first entry area \(Entry 1\)/);
   // a level that is no entry area, no entries at all, or several levels: nothing here (other wording applies)
   assert.deepEqual(markedEntryNumbers([{ price: 0.7 }], entries), [0]);
   assert.equal(markedEntryStrength([{ price: 0.7, areaType: "support" }], [0], { label: plainLabel, format: fmt }), "");
@@ -266,7 +266,7 @@ test("a marked level that is an entry area says which entry it is", () => {
 
 test("several marked levels name the entries among them, and read as before when none is an entry", () => {
   const two = [{ price: 1.60259, areaType: "converted support" }, { price: 1.59686, areaType: "demand" }];
-  const base = "You marked two framework levels: the resistance-turned-support area around 1.60259 and the demand area around 1.59686.";
+  const base = "You marked two key levels: the resistance-turned-support area around 1.60259 and the demand area around 1.59686.";
   assert.equal(markedAreasStrength(two, { label: plainLabel, format: fmt }), base);
   assert.equal(markedAreasStrength(two, { label: plainLabel, format: fmt, entryNumbers: [0, 0] }), base);
   assert.equal(markedAreasStrength(two, { label: plainLabel, format: fmt, entryNumbers: [0, 2] }), `${base} Entry 2 is one of them.`);
@@ -277,7 +277,7 @@ test("the server uses it after the first-area credit and before the generic line
   const serverSource = readFileSync(fileURLToPath(new URL("../server.js", import.meta.url)), "utf8");
   assert.match(serverSource, /MARKED_ENTRY_NAMED/);
   assert.match(serverSource, /markedEntryNumbers\(userEvidence\.markedFrameworkAreas, selectedEntryAreas\)/);
-  const first = serverSource.indexOf("matching the framework's first area.");
+  const first = serverSource.indexOf("matching the coach's first area.");
   const single = serverSource.indexOf("markedSingleEntryText) {");
   const generic = serverSource.indexOf("You marked levels on the chart, which makes review easier.");
   assert.ok(first > 0 && single > first && generic > single);
@@ -352,7 +352,7 @@ test("the credit text names the entry: one drawn entry says which, two list both
   const opts = { label: () => "resistance-turned-support", format: (p) => p.toFixed(3), entryNumbers: credit.numbers };
   assert.equal(
     markedEntryStrength(credit.areas, credit.numbers, opts),
-    "You marked the resistance-turned-support area around 102.227, which is the framework's second entry area (Entry 2)."
+    "You marked the resistance-turned-support area around 102.227, which is the coach's second entry area (Entry 2)."
   );
   const two = drawnLineEntryCredit([
     { priceSource: EXACT, authoritativeCenter: 1.1, areaType: "support" },
@@ -360,7 +360,7 @@ test("the credit text names the entry: one drawn entry says which, two list both
   ]);
   assert.equal(
     markedAreasStrength(two.areas, { label: () => "support", format: (p) => p.toFixed(1), entryNumbers: two.numbers }),
-    "You marked two framework levels: the support area around 1.1 and the support area around 1.2. Entry 1 and Entry 2 are among them."
+    "You marked two key levels: the support area around 1.1 and the support area around 1.2. Entry 1 and Entry 2 are among them."
   );
 });
 
@@ -732,7 +732,7 @@ test("the wording never says how the areas are found", () => {
 
 test("one line on an entry reads as before, and all lines on entries still match", () => {
   const one = drawnLinesStrength(sortDrawnLines([{ price: 1.42934, tolerance: 0 }], usdcadEntries), words);
-  assert.equal(one.text, "You marked the supply area around 1.42934, which is the framework's second entry area (Entry 2).");
+  assert.equal(one.text, "You marked the supply area around 1.42934, which is the coach's second entry area (Entry 2).");
   const both = drawnLinesStrength(sortDrawnLines([{ price: 1.42934, tolerance: 0 }, { price: 1.42633, tolerance: 0 }], usdcadEntries), words);
   assert.match(both.text, /^Both of your lines match entry areas: 1\.42633 .* is Entry 1 and 1\.42934 \(supply\) is Entry 2\.$/);
   assert.equal(both.short, "Your marked areas match");
