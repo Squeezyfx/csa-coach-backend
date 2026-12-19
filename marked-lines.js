@@ -238,7 +238,7 @@ export function markedAreasStrength(areas = [], { label = (type) => type, format
     : named.length === 1
     ? ` ${named[0]} is one of them.`
     : ` ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]} are among them.`;
-  return `You marked ${COUNT_WORDS[areas.length] || areas.length} framework levels: ${list}.${entryNote}`;
+  return `You marked ${COUNT_WORDS[areas.length] || areas.length} key levels: ${list}.${entryNote}`;
 }
 
 // Which entry (1, 2, 3 in the order they are listed) each marked framework area is; 0 when it is none of them.
@@ -408,7 +408,7 @@ export function markedEntryStrength(areas = [], entryNumbers = [], { label = (ty
   if (!(number > 0)) return "";
   const name = String(label(areas[0].areaType) || "").trim();
   const ordinal = ORDINAL_WORDS[number - 1];
-  return `You marked the ${name ? `${name} area` : "level"} around ${format(areas[0].price)}, which is the framework's ${ordinal ? `${ordinal} ` : ""}entry area (Entry ${number}).`;
+  return `You marked the ${name ? `${name} area` : "level"} around ${format(areas[0].price)}, which is the coach's ${ordinal ? `${ordinal} ` : ""}entry area (Entry ${number}).`;
 }
 
 // The price map only keeps a displayed price when it is within tolerance of one

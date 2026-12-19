@@ -2,6 +2,7 @@
 // from running the same review again, cut off before the entry candle (see server.js); this file finds that candle,
 // prepares the second run, and words the two side by side.
 import { fmtPrice, priceDistance, detectEntryTrigger } from "./trade-pillars.js";
+import { fibBandBoundaryAllowance } from "./csa-entry-policy.js";
 
 const positive = (value) => {
   const number = Number(value);
@@ -125,6 +126,26 @@ export function rejectedBeyondZone({ candles, from, to, side, entry, audit }) {
   return levels.sort((a, b) => Math.abs(a - entry) - Math.abs(b - entry))[0] ?? null;
 }
 
+// Whether the entry sits past the far edge of the coach's zone (a sell above it, a buy below it). The coach plans no
+// trade there, so a price that beats the coach's entry is not a better entry. The edge has the same allowance a planned
+// level gets (a few pips, 5% of the range, at most 0.1% of price; 0.15% for the dollar index), and an entry at one of the
+// coach's own planned prices is never outside.
+export function isBeyondZone({ side, entry, audit, planned = [], symbol = "" }) {
+  const sell = side === "sell";
+  const edge = positive(sell ? audit?.frame?.bandHigh : audit?.frame?.bandLow);
+  const price = positive(entry);
+  if (edge === null || price === null) return false;
+  if (planned.some((level) => positive(level) !== null && Math.abs(price - level) / level <= 0.0005)) return false;
+  const code = String(symbol || "").toUpperCase().replace(/[^A-Z]/g, "");
+  const allowance = fibBandBoundaryAllowance({
+    pipBuffer: /^[A-Z]{6}$/.test(code) ? (code.endsWith("JPY") ? 0.03 : 0.0003) : 0,
+    impulseRange: Number(audit.frame.swingHigh) - Number(audit.frame.swingLow),
+    price: edge,
+    capFraction: /USDINDEX|USDX|DXY/.test(code) ? 0.0015 : 0.001,
+  }) || 0;
+  return sell ? price > edge + allowance : price < edge - allowance;
+}
+
 // What the second run is told it saw: a chart ending at `candle`, with that candle's own prices in the header and
 // nothing read from the picture that belongs to a later time.
 export function replayChartDetection(detection = {}, candle) {
@@ -223,7 +244,7 @@ const times = (reward, risk) => `${(reward / risk).toFixed(1)} times`;
 
 // The section of the review, plus what the rest of the coaching needs to judge the trade as of the entry.
 // Each row reads "Label: you X · framework Y", which the page turns into a table.
-export function buildEntryComparison({ order, plan: ahead, found, candles, reached = null, rejected = null, symbol = "", typedTime = "", zone = "" }) {
+export function buildEntryComparison({ order, plan: ahead, found, candles, reached = null, rejected = null, audit = null, symbol = "", typedTime = "", zone = "" }) {
   const side = order.direction;
   const sell = side === "sell";
   const entry = Number(order.entryPrice);
@@ -333,6 +354,7 @@ export function buildEntryComparison({ order, plan: ahead, found, candles, reach
     planSide: plan.side,
     // The planned entry nearest to the trader's: an order on a backup area is a planned order too.
     planEntry: hasPlan ? [plan.entry, ...backups].sort((a, b) => Math.abs(a - entry) - Math.abs(b - entry))[0] : null,
+    beyondZone: isBeyondZone({ side, entry, audit, planned: hasPlan ? [plan.entry, ...backups] : [], symbol }),
     trigger,
   };
 }
