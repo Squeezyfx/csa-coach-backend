@@ -151,12 +151,27 @@ function overridePeriods(periods) {
     .map(p=>({high:Number(p?.high),low:Number(p?.low),key:String(p?.key||p?.date||""),
       done:p?.periodLifecycle!=="in_progress"&&p?.partialPeriod!==true,
       intraday:p?.intradayOrderChecked===true,order:p?.extremeOrder||null,
-      highAfterLow:p?.highAfterLow??null,lowAfterHigh:p?.lowAfterHigh??null}))
+      highAfterLow:p?.highAfterLow??null,lowAfterHigh:p?.lowAfterHigh??null,
+      highBroken:p?.highBroken??null,lowBroken:p?.lowBroken??null}))
     .filter(p=>Number.isFinite(p.high)&&Number.isFinite(p.low)&&p.high>p.low&&p.key)
     .sort((a,b)=>a.key.localeCompare(b.key));
 }
 
-function retracedSwingOverride({periods=[],threshold=0.618,currentPrice=null,nearShare=0.12}={}) {
+function retracedSwingOverride(options) {
+  const result=retracedSwing(options);
+  return result?.held?null:result;
+}
+
+/** The levels that keep a week's first move alive although price has bounced past 61.8% of it: an earlier day's high
+ * (low, after a rise) between 38.2% and just past 61.8% (within 12% of the move) that no two candle closes in a row
+ * have broken. The move is only neglected once no level is left for it: USDCHF H1, 23 Dec 2026, Tuesday's high sat
+ * 5 pips past the 61.8% line and Wednesday only poked 0.8 pips above it, so the week stayed bearish.
+ * Returns { direction, prices } only where the bias would otherwise have flipped. STANDING_LEVEL=off restores it. */
+export function standingFirstMoveLevel(options={}) {
+  return retracedSwing(options)?.held??null;
+}
+
+function retracedSwing({periods=[],threshold=0.618,currentPrice=null,nearShare=0.12}={}) {
   const all=overridePeriods(periods);
   const valid=all.filter(p=>p.done);
   if(valid.length<2) return null;
@@ -200,9 +215,20 @@ function retracedSwingOverride({periods=[],threshold=0.618,currentPrice=null,nea
   if(retracementRatio<threshold) return null;
   const direction=downFirst?"bullish":"bearish";
 
+  const unlessHeld=result=>{
+    if(sameDay||String(globalThis.process?.env?.STANDING_LEVEL||"on").trim().toLowerCase()==="off") return result;
+    // Levels of the first move only: days up to the turn, and the turn day's own only when it came before the turn.
+    const prices=valid.slice(0,turnIndex+1)
+      .filter((p,i)=>i<turnIndex||(p.intraday&&p.order===(downFirst?"high_first":"low_first")))
+      .filter(p=>(downFirst?p.highBroken:p.lowBroken)===false)
+      .map(outer)
+      .filter(v=>{const at=sign*(v-start)/range; return at>=0.382&&at<=threshold+nearShare;});
+    return prices.length?{held:{direction:downFirst?"bearish":"bullish",prices}}:result;
+  };
+
   // The week's extremes on different days, with price still past 61.8% of the old move.
   const stillPast=live===null||sign*(live-start)/range>=threshold;
-  if(!sameDay&&stillPast) return found(direction,retracementRatio,anchor,null);
+  if(!sameDay&&stillPast) return unlessHeld(found(direction,retracementRatio,anchor,null));
   if(!turn.intraday) return null;
   // Price has pulled back since, or both extremes share a day: the first move is finished only when the retracement
   // went past 61.8% by more than the few pips that still count as inside the entry band (5% of the range, capped at
@@ -219,7 +245,7 @@ function retracedSwingOverride({periods=[],threshold=0.618,currentPrice=null,nea
     .filter(v=>sign*(fibLine-v)>0&&sign*(fibLine-v)<=nearShare*move);
   const holdLine=near.length?furthest(near):fibLine;
   if(live!==null&&sign*(live-holdLine)<0) return null;
-  return found(direction,retracementRatio,anchor,holdLine);
+  return unlessHeld(found(direction,retracementRatio,anchor,holdLine));
 }
 
 /** A move that the next move has taken out completely (price went back past where it started) is neglected, and the
@@ -269,7 +295,8 @@ function takenOutMoveOverride({periods=[],threshold=0.618,currentPrice=null,near
 }
 
 /** Notes on each day of an M1-H1 week what its chart candles show: which of the day's two extremes came first, the
- * highest high after its low and the lowest low after its high. A day whose candles do not reach its high and low
+ * highest high after its low and the lowest low after its high, and whether two later candles in a row closed beyond
+ * its high or low. A day whose candles do not reach its high and low
  * (short history, another feed) is left as it is. NEGLECTED_MOVE=off adds nothing, which restores the old rule. */
 export function markIntradayOrder({timeframe,periodInventory=[],candles=[],coverage=.04,
   enabled=String(globalThis.process?.env?.NEGLECTED_MOVE||"on").trim().toLowerCase()!=="off"}={}) {
@@ -279,7 +306,7 @@ export function markIntradayOrder({timeframe,periodInventory=[],candles=[],cover
   const allowance=(Math.max(...highs)-Math.min(...lows))*coverage;
   if(!(allowance>0)) return rows;
   const bars=(Array.isArray(candles)?candles:[])
-    .map(c=>({time:String(c?.datetime||""),high:Number(c?.high),low:Number(c?.low)}))
+    .map(c=>({time:String(c?.datetime||""),high:Number(c?.high),low:Number(c?.low),close:Number(c?.close)}))
     .filter(c=>c.time&&c.high>0&&c.low>0&&c.high>=c.low)
     .sort((a,b)=>a.time.localeCompare(b.time));
   return rows.map(row=>{
@@ -290,9 +317,16 @@ export function markIntradayOrder({timeframe,periodInventory=[],candles=[],cover
     day.forEach((c,i)=>{ if(c.high>day[highAt].high) highAt=i; if(c.low<day[lowAt].low) lowAt=i; });
     if(!(Math.abs(day[highAt].high-high)<=allowance&&Math.abs(day[lowAt].low-low)<=allowance)) return row;
     const afterLow=day.slice(lowAt+1),afterHigh=day.slice(highAt+1);
+    // Unknown (null) when the candles carry no closes.
+    const broken=(extreme,beyond)=>{
+      const later=bars.slice(bars.indexOf(extreme)+1);
+      return later.every(c=>c.close>0)?later.some((c,i)=>i>0&&beyond(c.close)&&beyond(later[i-1].close)):null;
+    };
     // The gap between the candle feed and the day's own figures is carried over.
     return {...row,intradayOrderChecked:true,
       extremeOrder:highAt<lowAt?"high_first":lowAt<highAt?"low_first":null,
+      highBroken:broken(day[highAt],close=>close>day[highAt].high),
+      lowBroken:broken(day[lowAt],close=>close<day[lowAt].low),
       highAfterLow:afterLow.length?Math.max(...afterLow.map(c=>c.high))+(high-day[highAt].high):null,
       lowAfterHigh:afterHigh.length?Math.min(...afterHigh.map(c=>c.low))+(low-day[lowAt].low):null};
   });

@@ -38,7 +38,7 @@ import { buildDateCheck, describeDateCheck } from "./date-check.js";
 import { isPrintedAxisTick } from "./axis-ticks.js";
 import { dropImplausibleLines } from "./implausible-lines.js";
 import { findWickSweeps, wickThatSpent } from "./wick-sweep.js";
-import { resolveFrameworkBias, calendarMapping, newWeekWithoutCompletedDay, marketClosedForWeek, markIntradayOrder } from "./framework-calendar.js";
+import { resolveFrameworkBias, calendarMapping, newWeekWithoutCompletedDay, marketClosedForWeek, markIntradayOrder, standingFirstMoveLevel } from "./framework-calendar.js";
 import { analyzeFramework, evaluateFrameworkCandidate, selectFrameworkEntries } from "./shared-analysis-engine.js";
 import express from "express";
 import { providerSymbol, validateProviderMetadata, classifyProviderError, assessChartDataMatch, clearRejectedProviderData, shouldRetainProviderPeriods, isCryptoSymbol } from "./market-data-matching.js";
@@ -21869,6 +21869,7 @@ function rankChartNativeFallbackAreas({
   currentPrice = null,
   symbol = "",
   timeframe = "",
+  heldLevel = null,
 } = {}) {
   const fallback = visualReview?.chartNativeEntryFallback || {};
   const resolvedCurrentPrice =
@@ -22051,12 +22052,20 @@ function rankChartNativeFallbackAreas({
       isSyntheticInstrument(symbol || "")
         ? 0.0015
         : undefined;
-    const fibBoundaryTolerance = fibBandBoundaryAllowance({
+    let fibBoundaryTolerance = fibBandBoundaryAllowance({
       pipBuffer: brokerPipBuffer,
       impulseRange,
       price,
       capFraction: indexFibCap,
     });
+    // The level that keeps the first move alive (or one stacked on it, within 0.04%) may sit up to 12% of the
+    // move past the 61.8% line.
+    if (
+      impulseRange !== null && price !== null && heldLevel?.direction === direction &&
+      heldLevel.prices.some((level) => Math.abs(level - price) <= price * 0.0004)
+    ) {
+      fibBoundaryTolerance = Math.max(fibBoundaryTolerance ?? 0, impulseRange * 0.12);
+    }
     const rawLow = asPositiveNumber(candidate?.zoneLow) || price;
     const rawHigh = asPositiveNumber(candidate?.zoneHigh) || price;
     const zoneLow = Math.min(rawLow, rawHigh);
@@ -22580,12 +22589,23 @@ function rankRawEntryAreas({
   // could still silently be overwritten back to "bearish" right above and
   // keep offering supply/resistance candidates instead of the demand/support
   // ones the corrected structure actually calls for (confirmed on USDJPY H4).
-  const entrySelectorRetracementOverride = resolveDeepRetracementDirectionOverride({
+  const entrySelectorBiasInput = {
     periods: markIntradayOrder({ timeframe, periodInventory: marketReference?.dailyLevels, candles: marketReference?.timeframeCandles }),
     currentPrice,
-  });
+  };
+  const entrySelectorRetracementOverride = resolveDeepRetracementDirectionOverride(entrySelectorBiasInput);
   if (entrySelectorRetracementOverride) {
     direction = entrySelectorRetracementOverride.direction;
+  }
+  // The level that keeps the first move alive past a 61.8% bounce is also its entry (framework-calendar.js).
+  const heldLevel = standingFirstMoveLevel(entrySelectorBiasInput);
+  if (heldLevel && heldLevel.direction === direction) {
+    console.log("[standing-level] the first move keeps the bias, a level for it has not failed:", {
+      symbol,
+      timeframe,
+      direction,
+      levels: heldLevel.prices,
+    });
   }
   if (!["bullish", "bearish"].includes(direction)) {
     return {
@@ -22621,6 +22641,7 @@ function rankRawEntryAreas({
       currentPrice,
       symbol,
       timeframe,
+      heldLevel,
     });
     if (chartNativeFallback) return chartNativeFallback;
 
@@ -22742,6 +22763,7 @@ function rankRawEntryAreas({
       currentPrice,
       symbol,
       timeframe,
+      heldLevel,
     });
 
     if (chartNativeFallback) {
