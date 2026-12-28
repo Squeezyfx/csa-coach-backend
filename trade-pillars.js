@@ -633,8 +633,30 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     list.push({ pillar, text, short, priority: 1, ...extra });
 
   const symbol = facts?.instrument || "";
-  const tradeVisible = facts?.trade?.visible === true;
-  const order = tradeVisible && facts?.executedOrder ? facts.executedOrder : null;
+  const structured = facts?.structuredTrade && typeof facts.structuredTrade === "object" ? facts.structuredTrade : null;
+  const structuredDirection = structured?.direction === "buy" || structured?.direction === "sell" ? structured.direction : null;
+  const structuredEntry = num(structured?.entryPrice);
+  const structuredStop = num(structured?.stopLoss);
+  const structuredTarget = num(structured?.takeProfit);
+  const structuredExit = num(structured?.exitPrice);
+  const structuredOutcome = ["win", "loss", "breakeven"].includes(structured?.outcome) ? structured.outcome : null;
+  const tradeVisible = facts?.trade?.visible === true || Boolean(structuredDirection && structuredEntry !== null);
+  const chartOrder = tradeVisible && facts?.executedOrder ? facts.executedOrder : null;
+  // Trader-typed structured levels fill gaps in chart-read order lines. This
+  // is the staging bug: stop/target were echoed in the response but discarded
+  // here whenever an order was detected, so feedback claimed none existed.
+  const order = chartOrder || (structuredDirection && structuredEntry !== null)
+    ? {
+        ...(chartOrder || {}),
+        direction: chartOrder?.direction || structuredDirection,
+        entryPrice: num(chartOrder?.entryPrice) ?? structuredEntry,
+        stopPrice: num(chartOrder?.stopPrice) ?? structuredStop,
+        targetPrice: num(chartOrder?.targetPrice) ?? structuredTarget,
+        exitPrice: num(chartOrder?.exitPrice) ?? structuredExit,
+        outcome: chartOrder?.outcome || structuredOutcome,
+        structured: Boolean(structured?.hasAny),
+      }
+    : null;
   const biasDir =
     facts?.direction === "bearish" ? "sell" : facts?.direction === "bullish" ? "buy" : null;
   const areaDir = area?.direction === "buy" || area?.direction === "sell" ? area.direction : null;
@@ -642,7 +664,10 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
   // Prices typed for a different pair, or with a slip, are far from this
   // chart's price; judging them would only produce nonsense, so they are set
   // aside (and the trader is told).
-  const typedPlan = order ? { entry: null, stop: null, target: null } : readPlannedTrade(facts);
+  const typedPlan = readPlannedTrade(facts);
+  if (typedPlan.entry === null) typedPlan.entry = structuredEntry;
+  if (typedPlan.stop === null) typedPlan.stop = structuredStop;
+  if (typedPlan.target === null) typedPlan.target = structuredTarget;
   const chartPrice = readCurrentPrice(facts);
   const offChart =
     chartPrice !== null &&
@@ -659,8 +684,8 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
   const levels = collectStructuralLevels(facts);
   const liveLevels = collectStructuralLevels(facts, { includeInProgress: true });
 
-  const stopShown = facts?.risk?.stopShown === true;
-  const targetShown = facts?.risk?.targetShown === true;
+  const stopShown = facts?.risk?.stopShown === true || structuredStop !== null;
+  const targetShown = facts?.risk?.targetShown === true || structuredTarget !== null;
 
   next.trigger = triggerExplanation(dir);
   next.risk = RISK_RULE;
@@ -1045,7 +1070,31 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     }
 
     // 5. Trade management -------------------------------------------------
-    if (slAtBreakeven) {
+    const exitPrice = num(order.exitPrice) ?? structuredExit;
+    const outcome = order.outcome || structuredOutcome;
+    const nearLevel = (level) => exitPrice !== null && level !== null && Math.abs(exitPrice - level) <= Math.max(entry * 0.0002, riskDist ? riskDist * 0.15 : 0);
+    if (outcome || exitPrice !== null) {
+      const exitText = exitPrice !== null ? ` at ${fmtPrice(exitPrice)}` : "";
+      if (outcome === "loss" && nearLevel(sl)) {
+        add(strengths, "management", `You exited${exitText}, close to your stop loss at ${fmtPrice(sl)}, so the loss stayed close to plan.`, "Loss kept to plan", { priority: 0 });
+        next.management = "Keep honouring the stop. Next trade, improve the entry location and confirmation rather than widening risk.";
+      } else if (outcome === "win" && nearLevel(tp)) {
+        add(strengths, "management", `You exited${exitText}, close to your take profit at ${fmtPrice(tp)}, so the plan was followed through.`, "Target plan followed", { priority: 0 });
+        next.management = "Keep taking profit at the planned level unless price clearly breaks and holds beyond it.";
+      } else if (outcome === "loss") {
+        add(weaknesses, "management", `This ${word} closed as a loss${exitText}${sl !== null ? `; your stop loss was ${fmtPrice(sl)}` : ""}. Judge whether the entry was early or into a level, not just the result.`, "Loss exit to review", { priority: 0, why: WHY.loss });
+        next.management = "Keep the original stop next time and wait for confirmation at the level before entering.";
+      } else if (outcome === "win") {
+        add(strengths, "management", `This ${word} closed as a win${exitText}${tp !== null ? `; your take profit was ${fmtPrice(tp)}` : ""}.`, "Winning exit recorded", { priority: 0 });
+        next.management = "Repeat the same planned exit process; do not move the target further just because price is moving.";
+      } else if (outcome === "breakeven") {
+        add(strengths, "management", `This ${word} closed around breakeven${exitText}, so capital was protected.`, "Breakeven exit", { priority: 0 });
+        next.management = "Keep protecting capital when confirmation fades; wait for a cleaner entry next time.";
+      } else {
+        add(strengths, "management", `Exit recorded${exitText}, so trade management can be reviewed against your stop and target.`, "Exit recorded", { priority: 0 });
+        next.management = "Compare the exit with your planned stop and target before changing the plan.";
+      }
+    } else if (slAtBreakeven) {
       add(
         strengths,
         "management",
@@ -1136,7 +1185,10 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
             }.`
       );
     }
-    if (current !== null) {
+    if (outcome || exitPrice !== null) {
+      snapshot.push(`Outcome: ${outcome || "recorded"}${exitPrice !== null ? `, exit at ${fmtPrice(exitPrice)}` : ""}.`);
+    }
+    if (current !== null && !outcome && exitPrice === null) {
       const move = isSell ? entry - current : current - entry;
       if (Math.abs(move) <= flatTol) {
         snapshot.push(`Price is now ${fmtPrice(current)}, about level with your entry.`);

@@ -103,7 +103,7 @@ import { typedDateAccepted, typedDateCandidate } from "./typed-date-rescue.js";
 import { phaseContexts } from "./phase-context.js";
 import { entrySelectionDirection, alignedMarketState } from "./review-direction.js";
 import { slimResponseEnabled, toClientResponse, toJournalRecord } from "./client-response.js";
-import { parseStructuredTrade, structuredTradeSummary, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes } from "./beginner-feedback.js";
+import { parseStructuredTrade, structuredTradeSummary, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 
@@ -35356,7 +35356,7 @@ ${(visualReview?.strategyMissingInformation || []).length
       }
     }
 
-    const finalFeedback = buildControlledFeedback({
+    const finalFeedback = reconcileStructuredTradeFeedback(buildControlledFeedback({
       facts: analysisFacts,
       marketData: {
         unavailable: marketReference?.ok === false && marketReference?.failureCategory === "symbol_unavailable",
@@ -35374,7 +35374,7 @@ ${(visualReview?.strategyMissingInformation || []).length
               verdict: visualReview?.strategyVerdict || null,
             }
           : null,
-    });
+    }), structuredTrade);
 
     analysis = finalFeedback.analysis;
 

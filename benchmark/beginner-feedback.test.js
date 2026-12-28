@@ -106,3 +106,49 @@ test("client response and journal record keep beginner fields and overlay", () =
   assert.equal(journal.beginnerSummary.verdictLabel, "Loss review");
   assert.equal(journal.dashboard.beginnerSummary.topMistake.title, "Entry area");
 });
+
+test("structured stop/target never contradicted; RR and loss exit referenced", async () => {
+  const { reconcileStructuredTradeFeedback, structuredTradeMetrics } = await import("../beginner-feedback.js");
+  const trade = parseStructuredTrade({ direction: "buy", outcome: "loss", entryPrice: 1.3450, stopLoss: 1.3410, takeProfit: 1.3530, exitPrice: 1.3412 });
+  const metrics = structuredTradeMetrics(trade);
+  assert.equal(metrics.rewardToRisk, 2);
+  assert.equal(metrics.exitNearStop, true);
+  assert.equal(metrics.resultR, -0.95);
+  const feedback = reconcileStructuredTradeFeedback({
+    strengths: ["Chart is readable"],
+    weaknesses: ["Exit: No stop loss or take profit", "Risk: Risk can't be checked yet: there is no stop loss or take profit to measure it from", "Trade management: Trade management not shown"],
+    analysis: "- No stop loss marked.\n- No take profit marked.\n- Add a stop loss below support.",
+    nextSteps: ["Add a stop loss below support.", "Add a take profit near resistance."],
+    tradeMistakes: [{ title: "No stop loss" }, { title: "No take profit" }, { title: "Entry area" }],
+  }, trade);
+  const all = JSON.stringify(feedback);
+  assert.doesNotMatch(all, /No stop loss or take profit|No stop loss marked|No take profit marked|Trade management not shown/);
+  assert.match(all, /stop loss at 1\.341/);
+  assert.match(all, /take profit at 1\.353/);
+  assert.match(all, /2 times your risk/);
+  assert.match(all, /close to your stop loss/);
+  assert.deepEqual(feedback.tradeMistakes, [{ title: "Entry area" }]);
+});
+
+test("chart read uses active areas and annotations explain unavailable marked image", () => {
+  const summary = buildBeginnerSummary({
+    finalFeedback: { scores: { overall: 46 }, weaknesses: ["Exit: No stop loss or take profit"] },
+    facts: {
+      direction: "bearish",
+      currentPrice: 1.279,
+      activeEntryAreas: [
+        { areaType: "support", authoritativeCenter: 1.2700, levelText: "1.2700" },
+        { areaType: "resistance", authoritativeCenter: 1.2850, levelText: "1.2850" },
+      ],
+    },
+    structuredTrade: parseStructuredTrade({ direction: "buy", outcome: "loss", entryPrice: 1.3450, stopLoss: 1.3410, takeProfit: 1.3530, exitPrice: 1.3412 }),
+    chartOverlay: null,
+  });
+  assert.equal(summary.chartRead.support, "1.2700");
+  assert.equal(summary.chartRead.resistance, "1.2850");
+  assert.match(summary.chartRead.location, /between support/);
+  assert.equal(summary.annotations.status, "unavailable");
+  assert.match(summary.annotations.unavailableReason, /marked image unavailable/);
+  assert.equal(summary.annotations.levelHints.length, 2);
+  assert.equal(summary.tradeMetrics.rewardToRisk, 2);
+});
