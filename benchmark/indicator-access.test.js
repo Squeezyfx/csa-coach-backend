@@ -36,10 +36,12 @@ test("account numbers are cleaned and validated", () => {
   assert.equal(normalizeAccountNumber(""), null);
 });
 
-test("platform must be MT4 or MT5", () => {
-  assert.equal(normalizePlatform("MT5"), "mt5");
+test("platform must be MT4 only", () => {
+  assert.equal(normalizePlatform("MT5"), null);
   assert.equal(normalizePlatform(" mt4 "), "mt4");
+  assert.equal(normalizePlatform("MT4"), "mt4");
   assert.equal(normalizePlatform("tradingview"), null);
+  assert.equal(normalizePlatform(""), null);
 });
 
 test("an account can be removed only after 30 days", () => {
