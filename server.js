@@ -103,6 +103,7 @@ import { typedDateAccepted, typedDateCandidate } from "./typed-date-rescue.js";
 import { phaseContexts } from "./phase-context.js";
 import { entrySelectionDirection, alignedMarketState } from "./review-direction.js";
 import { slimResponseEnabled, toClientResponse, toJournalRecord } from "./client-response.js";
+import { parseStructuredTrade, structuredTradeSummary, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 
@@ -1290,9 +1291,13 @@ function compactRawAiResponse({
   selectedStrategy = null,
   personalStrategySnapshot = null,
   cleanChart = null,
+  beginnerSummary = null,
+  structuredTrade = null,
 }) {
   return {
     analysis,
+    beginnerSummary,
+    structuredTrade,
     // The plain chart picture, so the journal can show it again without new market data.
     cleanChart,
     analysisFramework,
@@ -1342,6 +1347,8 @@ function compactRawAiResponse({
         "Risk Management",
       contextCheck:
         dashboardFeedback?.contextCheck || null,
+      beginnerSummary,
+      structuredTrade,
     },
     marketReference: {
       ok: Boolean(marketReference?.ok),
@@ -1387,6 +1394,8 @@ async function saveCompletedReview({
   selectedStrategy = null,
   personalStrategySnapshot = null,
   cleanChart = null,
+  beginnerSummary = null,
+  structuredTrade = null,
 }) {
   if (!user) {
     return {
@@ -1443,6 +1452,8 @@ async function saveCompletedReview({
       selectedStrategy,
       personalStrategySnapshot,
       cleanChart,
+      beginnerSummary,
+      structuredTrade,
     });
     // Traders can read their own journal rows, so nothing about how the levels are found is stored in them.
     const slim = slimResponseEnabled();
@@ -12134,6 +12145,7 @@ function createAnalysisFingerprint({
   analysisFramework,
   strategyId,
   plan,
+  structuredTrade = null,
 }) {
   const hash = crypto.createHash("sha256");
   hash.update(String(userId || ""));
@@ -12161,6 +12173,8 @@ function createAnalysisFingerprint({
   hash.update(String(strategyId || "").trim());
   hash.update("|");
   hash.update(String(plan || "starter").trim().toLowerCase());
+  hash.update("|");
+  hash.update(structuredTrade ? JSON.stringify(structuredTrade) : "");
   hash.update("|");
   hash.update(CSA_FEEDBACK_ENGINE_VERSION);
   hash.update("|");
@@ -26763,6 +26777,7 @@ function buildValidatedAnalysisFacts({
   submittedNotes = "",
   riskInputs = null,
   plannedTrade = null,
+  structuredTrade = null,
   firstHourRolledBack = false,
   onSelectionAudit = null,
 }) {
@@ -27580,13 +27595,14 @@ function buildValidatedAnalysisFacts({
     .toLowerCase();
 
   const tradeOutcome =
-    /stop(?:ped)? out|stop loss hit|lost|loss/.test(tradeOutcomeText)
+    structuredTrade?.outcome ||
+    (/stop(?:ped)? out|stop loss hit|lost|loss/.test(tradeOutcomeText)
       ? "loss"
       : /take profit|target hit|winner|profit/.test(tradeOutcomeText)
       ? "win"
       : tradeVisible
       ? "open_or_unknown"
-      : "not_applicable";
+      : "not_applicable");
 
   const shortTermText = String(
     visualReview?.shortTermDirection ||
@@ -27947,9 +27963,11 @@ function buildValidatedAnalysisFacts({
       assessable: risk.stopShown && risk.targetShown,
     },
     trade: {
-      visible: tradeVisible,
+      visible: tradeVisible || Boolean(structuredTrade?.direction && structuredTrade?.entryPrice),
       outcome: tradeOutcome,
+      direction: structuredTrade?.direction || executedOrder?.direction || null,
     },
+    structuredTrade: structuredTrade?.hasAny ? structuredTrade : null,
     executedOrder,
     entryTrigger,
     riskInputs,
@@ -30606,10 +30624,16 @@ function applyPlanToAnalysisResponse({
     tradeVisible && Array.isArray(controlled.tradeMistakes)
       ? controlled.tradeMistakes.map((item) => makeSimpleMistake(item.title, item.severity))
       : [];
+  const ensuredMistakes = ensureMistakeHub(hubMistakes, {
+    overallScore: controlled.scores?.overall,
+    outcome: controlled.structuredTrade?.outcome || responseBody.structuredTrade?.outcome || responseBody.beginnerSummary?.structuredTrade?.outcome || null,
+    weaknesses: controlled.weaknesses,
+    tradeMistakes: controlled.tradeMistakes,
+  });
   const safeMistakes = pillarMistakes.length
     ? [
         ...pillarMistakes,
-        ...hubMistakes.filter(
+        ...ensuredMistakes.filter(
           (item) =>
             !/^no major mistake detected$/i.test(String(item?.title || "").trim()) &&
             !pillarMistakes.some(
@@ -30617,7 +30641,7 @@ function applyPlanToAnalysisResponse({
             )
         ),
       ].slice(0, 5)
-    : hubMistakes;
+    : ensuredMistakes;
 
   const base = {
     ...responseBody,
@@ -30671,6 +30695,13 @@ function applyPlanToAnalysisResponse({
       safeMistakes,
     aiMistakeDetectionHub:
       safeMistakes,
+    beginnerSummary: responseBody.beginnerSummary || null,
+    verdictLabel: responseBody.beginnerSummary?.verdictLabel || null,
+    overallScore100: responseBody.beginnerSummary?.overallScore100 ?? controlled.scores?.overall ?? null,
+    oneNextAction: responseBody.beginnerSummary?.oneNextAction || controlled.nextSteps?.[0] || controlled.nextAction || null,
+    chartRead: responseBody.beginnerSummary?.chartRead || null,
+    topMistake: responseBody.beginnerSummary?.topMistake || safeMistakes[0] || null,
+    structuredTrade: responseBody.structuredTrade || responseBody.beginnerSummary?.structuredTrade || null,
     dashboard: {
       ...(responseBody.dashboard || {}),
       strengths:
@@ -30713,6 +30744,13 @@ function applyPlanToAnalysisResponse({
         safeMistakes,
       aiMistakeDetectionHub:
         safeMistakes,
+      beginnerSummary: responseBody.beginnerSummary || null,
+      verdictLabel: responseBody.beginnerSummary?.verdictLabel || null,
+      overallScore100: responseBody.beginnerSummary?.overallScore100 ?? controlled.scores?.overall ?? null,
+      oneNextAction: responseBody.beginnerSummary?.oneNextAction || null,
+      chartRead: responseBody.beginnerSummary?.chartRead || null,
+      topMistake: responseBody.beginnerSummary?.topMistake || safeMistakes[0] || null,
+      structuredTrade: responseBody.structuredTrade || null,
     },
   };
 
@@ -30724,12 +30762,14 @@ function applyPlanToAnalysisResponse({
     };
   }
 
+  const starterTeaser = base.topMistake ? [{ title: base.topMistake.title, severity: base.topMistake.severity || "REVIEW", tag: base.topMistake.severity || "REVIEW", label: base.topMistake.severity || "REVIEW", detail: "", correction: "", summary: "" }] : [];
   return {
     ...base,
-    mistakes: [],
-    mistakeHub: [],
-    mistakeDetectionHub: [],
-    aiMistakeDetectionHub: [],
+    mistakes: starterTeaser,
+    mistakeHub: starterTeaser,
+    mistakeDetectionHub: starterTeaser,
+    aiMistakeDetectionHub: starterTeaser,
+    dashboard: { ...base.dashboard, mistakes: starterTeaser, mistakeHub: starterTeaser, mistakeDetectionHub: starterTeaser, aiMistakeDetectionHub: starterTeaser },
     journalTags: [
       "starter-review",
       "directional-bias",
@@ -31800,9 +31840,13 @@ app.get("/journal-reviews", async (req, res) => {
     const { data, error } = await query;
     if (error) throw error;
 
+    const repeated = aggregateRepeatedMistakes(data || []);
     return res.json({
       success: true,
       reviews: data || [],
+      repeatedMistakes: repeated.repeatedMistakes,
+      topRepeatedMistake: repeated.topRepeatedMistake,
+      repeatedMistakeMessage: repeated.repeatedMistakeMessage,
       entitlement,
       visibleReviewLimit: entitlement.journalLimit,
       olderReviewsPreserved:
@@ -32045,8 +32089,15 @@ async function runChartReview(req, res) {
     };
     // Optional, Pre-trade mode only: the entry, stop loss and take profit the
     // trader is planning, so the review can judge them. Each may be blank.
+    const structuredTrade = parseStructuredTrade(req.body);
     const submittedPlannedTrade =
-      normalizeAnalysisType(analysisType) === "pre-trade"
+      structuredTrade.hasAny
+        ? {
+            entry: structuredTrade.entryPrice,
+            stop: structuredTrade.stopLoss,
+            target: structuredTrade.takeProfit,
+          }
+        : normalizeAnalysisType(analysisType) === "pre-trade"
         ? {
             entry: parsePriceInput(plannedEntry),
             stop: parsePriceInput(plannedStop),
@@ -32055,7 +32106,7 @@ async function runChartReview(req, res) {
         : null;
     let timeframe = requestedTimeframe;
     let submittedInstrument = instrument || pair || selectedPair || "Not provided";
-    const submittedNotes = notes || userNotes || "";
+    const submittedNotes = [notes || userNotes || "", structuredTradeSummary(structuredTrade)].filter(Boolean).join("\n");
     let normalizedSymbol = normalizeSymbol(submittedInstrument);
     const mode = normalizeAnalysisType(analysisType);
     let selectedTimeframeProfile = getSupportedCsaTimeframeProfile(timeframe);
@@ -32121,6 +32172,7 @@ async function runChartReview(req, res) {
           ? selectedStrategy.strategy?.id || strategyId || ""
           : "",
       plan: entitlement.effectivePlan,
+      structuredTrade: structuredTrade.hasAny ? structuredTrade : null,
     });
 
     const cachedCompletedAnalysis = forceFresh
@@ -35191,6 +35243,7 @@ ${(visualReview?.strategyMissingInformation || []).length
       submittedNotes,
       riskInputs: submittedRiskInputs,
       plannedTrade: submittedPlannedTrade,
+      structuredTrade,
       // FIRST_HOUR_IS_LIVE=off turns this off.
       firstHourRolledBack:
         chartCutoff.mode === "final_visible" && Boolean(chartCutoff.firstHourRolledBackFrom) &&
@@ -35303,7 +35356,7 @@ ${(visualReview?.strategyMissingInformation || []).length
       }
     }
 
-    const finalFeedback = buildControlledFeedback({
+    const finalFeedback = reconcileStructuredTradeFeedback(buildControlledFeedback({
       facts: analysisFacts,
       marketData: {
         unavailable: marketReference?.ok === false && marketReference?.failureCategory === "symbol_unavailable",
@@ -35321,7 +35374,7 @@ ${(visualReview?.strategyMissingInformation || []).length
               verdict: visualReview?.strategyVerdict || null,
             }
           : null,
-    });
+    }), structuredTrade);
 
     analysis = finalFeedback.analysis;
 
@@ -35401,8 +35454,16 @@ ${(visualReview?.strategyMissingInformation || []).length
     } catch (error) {
       console.warn("[clean-chart] skipped:", error?.message || error);
     }
+    const beginnerSummary = buildBeginnerSummary({ finalFeedback, facts: analysisFacts, structuredTrade, chartOverlay });
     const responseBody = {
       success: true,
+      beginnerSummary,
+      verdictLabel: beginnerSummary.verdictLabel,
+      overallScore100: beginnerSummary.overallScore100,
+      oneNextAction: beginnerSummary.oneNextAction,
+      chartRead: beginnerSummary.chartRead,
+      topMistake: beginnerSummary.topMistake,
+      structuredTrade: structuredTrade.hasAny ? structuredTrade : null,
       entitlement: updatedEntitlement,
       savedToJournal: false,
       saveReason: null,
@@ -35675,6 +35736,8 @@ ${(visualReview?.strategyMissingInformation || []).length
         personalStrategySnapshot:
           selectedStrategy.snapshot,
         cleanChart,
+        beginnerSummary,
+        structuredTrade: structuredTrade.hasAny ? structuredTrade : null,
       });
 
     // Free-plan funnel: tell GoHighLevel when a Starter subscriber has done their first review or used

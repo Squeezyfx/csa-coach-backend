@@ -1,0 +1,154 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  parseStructuredTrade,
+  structuredTradeSummary,
+  ensureMistakeHub,
+  buildBeginnerSummary,
+  aggregateRepeatedMistakes,
+} from "../beginner-feedback.js";
+import { toClientResponse, toJournalRecord } from "../client-response.js";
+
+test("structured post-trade inputs accept tolerant names", () => {
+  const trade = parseStructuredTrade({
+    tradeDirection: "Long",
+    trade_outcome: "stop loss",
+    entry_price: "1.2710",
+    sl: "1.2680",
+    tp: "1.2790",
+    exit: "1.2680",
+  });
+  assert.equal(trade.direction, "buy");
+  assert.equal(trade.outcome, "loss");
+  assert.equal(trade.entryPrice, 1.271);
+  assert.equal(trade.stopLoss, 1.268);
+  assert.equal(trade.takeProfit, 1.279);
+  assert.equal(trade.exitPrice, 1.268);
+  assert.match(structuredTradeSummary(trade), /Outcome: loss/);
+});
+
+test("mistake hub never contradicts low score, loss or weaknesses", () => {
+  const hub = ensureMistakeHub([{ title: "No major mistake detected", severity: "REVIEW" }], {
+    overallScore: 50,
+    outcome: "loss",
+    weaknesses: ["Entry area: No bias or entry yet"],
+  });
+  assert.equal(hub.length, 1);
+  assert.notEqual(hub[0].title, "No major mistake detected");
+  assert.equal(hub[0].title, "Entry area");
+});
+
+test("beginner summary has verdict, score, next action, chart read and annotations", () => {
+  const summary = buildBeginnerSummary({
+    finalFeedback: {
+      scores: { overall: 50 },
+      weaknesses: ["Entry into resistance: bought into the red band"],
+      nextSteps: ["Wait for a retest of support before buying."],
+      entry1: { areaType: "resistance", levelText: "1.2790" },
+      tradeMistakes: [{ title: "Entry into resistance", severity: "STRUCTURAL" }],
+    },
+    facts: { direction: "bullish", currentPrice: 1.277, trade: { outcome: "loss" } },
+    structuredTrade: parseStructuredTrade({ direction: "buy", outcome: "loss", entryPrice: 1.278 }),
+    chartOverlay: {
+      status: "partial",
+      imageWidth: 1200,
+      imageHeight: 700,
+      elements: [{ type: "entry", kind: "high", price: 1.279, y: 120, x1: 0, x2: 1000, label: "Resistance 1.2790", verified: true }],
+      reasons: [],
+    },
+  });
+  assert.equal(summary.overallScore100, 50);
+  assert.match(summary.verdictLabel, /Loss review/);
+  assert.match(summary.oneNextAction, /retest of support/);
+  assert.match(summary.chartRead.trend, /bullish/);
+  assert.equal(summary.chartRead.resistance, "1.2790");
+  assert.equal(summary.topMistake.title, "Entry into resistance");
+  assert.equal(summary.annotations.coordinateSpace, "uploaded_image_pixels");
+  assert.equal(summary.annotations.zones[0].kind, "entry_area");
+});
+
+test("repeated mistakes aggregate across stored shapes for Starter", () => {
+  const result = aggregateRepeatedMistakes([
+    { raw_ai_response: { dashboard: { mistakes: [{ title: "Entry into resistance" }] } } },
+    { raw_ai_response: { dashboard: { beginnerSummary: { topMistake: { title: "Entry into resistance" } }, weaknesses: ["Risk: unclear"] } } },
+    { raw_ai_response: { dashboard: { weaknesses: ["Stop loss too tight: stopped by noise"] } } },
+  ]);
+  assert.equal(result.topRepeatedMistake.title, "Entry into resistance");
+  assert.equal(result.topRepeatedMistake.count, 2);
+  assert.equal(result.topRepeatedMistake.totalReviews, 3);
+  assert.match(result.repeatedMistakeMessage, /Repeated in 2 of 3 reviews/);
+});
+
+test("client response and journal record keep beginner fields and overlay", () => {
+  const beginnerSummary = { verdictLabel: "Loss review", overallScore100: 50, topMistake: { title: "Entry area" } };
+  const response = toClientResponse({
+    success: true,
+    beginnerSummary,
+    verdictLabel: "Loss review",
+    overallScore100: 50,
+    oneNextAction: "Wait for retest.",
+    chartRead: { trend: "bullish" },
+    topMistake: { title: "Entry area" },
+    structuredTrade: { direction: "buy", outcome: "loss" },
+    chartOverlay: { status: "partial", elements: [] },
+    secretEngineField: "drop me",
+  });
+  assert.equal(response.beginnerSummary.overallScore100, 50);
+  assert.equal(response.chartOverlay.status, "partial");
+  assert.equal(response.secretEngineField, undefined);
+
+  const journal = toJournalRecord({
+    analysis: "text",
+    beginnerSummary,
+    structuredTrade: { direction: "buy" },
+    dashboard: { strengths: [], weaknesses: [], mistakes: [], beginnerSummary },
+  });
+  assert.equal(journal.beginnerSummary.verdictLabel, "Loss review");
+  assert.equal(journal.dashboard.beginnerSummary.topMistake.title, "Entry area");
+});
+
+test("structured stop/target never contradicted; RR and loss exit referenced", async () => {
+  const { reconcileStructuredTradeFeedback, structuredTradeMetrics } = await import("../beginner-feedback.js");
+  const trade = parseStructuredTrade({ direction: "buy", outcome: "loss", entryPrice: 1.3450, stopLoss: 1.3410, takeProfit: 1.3530, exitPrice: 1.3412 });
+  const metrics = structuredTradeMetrics(trade);
+  assert.equal(metrics.rewardToRisk, 2);
+  assert.equal(metrics.exitNearStop, true);
+  assert.equal(metrics.resultR, -0.95);
+  const feedback = reconcileStructuredTradeFeedback({
+    strengths: ["Chart is readable"],
+    weaknesses: ["Exit: No stop loss or take profit", "Risk: Risk can't be checked yet: there is no stop loss or take profit to measure it from", "Trade management: Trade management not shown"],
+    analysis: "- No stop loss marked.\n- No take profit marked.\n- Add a stop loss below support.",
+    nextSteps: ["Add a stop loss below support.", "Add a take profit near resistance."],
+    tradeMistakes: [{ title: "No stop loss" }, { title: "No take profit" }, { title: "Entry area" }],
+  }, trade);
+  const all = JSON.stringify(feedback);
+  assert.doesNotMatch(all, /No stop loss or take profit|No stop loss marked|No take profit marked|Trade management not shown/);
+  assert.match(all, /stop loss at 1\.341/);
+  assert.match(all, /take profit at 1\.353/);
+  assert.match(all, /2 times your risk/);
+  assert.match(all, /close to your stop loss/);
+  assert.deepEqual(feedback.tradeMistakes, [{ title: "Entry area" }]);
+});
+
+test("chart read uses active areas and annotations explain unavailable marked image", () => {
+  const summary = buildBeginnerSummary({
+    finalFeedback: { scores: { overall: 46 }, weaknesses: ["Exit: No stop loss or take profit"] },
+    facts: {
+      direction: "bearish",
+      currentPrice: 1.279,
+      activeEntryAreas: [
+        { areaType: "support", authoritativeCenter: 1.2700, levelText: "1.2700" },
+        { areaType: "resistance", authoritativeCenter: 1.2850, levelText: "1.2850" },
+      ],
+    },
+    structuredTrade: parseStructuredTrade({ direction: "buy", outcome: "loss", entryPrice: 1.3450, stopLoss: 1.3410, takeProfit: 1.3530, exitPrice: 1.3412 }),
+    chartOverlay: null,
+  });
+  assert.equal(summary.chartRead.support, "1.2700");
+  assert.equal(summary.chartRead.resistance, "1.2850");
+  assert.match(summary.chartRead.location, /between support/);
+  assert.equal(summary.annotations.status, "unavailable");
+  assert.match(summary.annotations.unavailableReason, /marked image unavailable/);
+  assert.equal(summary.annotations.levelHints.length, 2);
+  assert.equal(summary.tradeMetrics.rewardToRisk, 2);
+});

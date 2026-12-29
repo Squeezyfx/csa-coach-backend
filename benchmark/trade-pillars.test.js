@@ -1222,3 +1222,29 @@ test("order lines that could not be measured are given as about, with no reward-
   assert.match(text, /estimated from lines with no printed price/);
   assert.match(text, /Your take profit is further from your entry than your stop loss\./);
 });
+
+test("structured typed stop/target fill chart order gaps and loss exit is managed", () => {
+  const facts = {
+    instrument: "GBPUSD",
+    direction: "bearish",
+    analysisType: "post-trade",
+    trade: { visible: true, outcome: "loss", direction: "buy" },
+    executedOrder: { direction: "buy", entryPrice: 1.3450 },
+    structuredTrade: { hasAny: true, direction: "buy", outcome: "loss", entryPrice: 1.3450, stopLoss: 1.3410, takeProfit: 1.3530, exitPrice: 1.3412 },
+    plannedTrade: { entry: 1.3450, stop: 1.3410, target: 1.3530 },
+    currentPrice: 1.279,
+    risk: { stopShown: false, targetShown: false },
+    selectorDiagnostics: levels([1.2700, 1.2850, 1.3530]),
+    entryTrigger: { found: false, candlesChecked: 48 },
+  };
+  const result = assessTradePillars({ facts, area: { direction: "buy", authoritativeCenter: 1.2700 }, hasValidatedArea: true });
+  const strengths = compilePillarItems(result.strengths);
+  const weaknesses = compilePillarItems(result.weaknesses);
+  const all = [...strengths, ...weaknesses, ...result.snapshot].join("\n");
+  assert.doesNotMatch(all, /No stop loss or take profit|No stop loss marked|No take profit marked|Trade management not shown/);
+  assert.match(all, /Stop loss at 1\.34100/);
+  assert.match(all, /Take profit at 1\.35300/);
+  assert.match(all, /2\.0 times your risk/);
+  assert.match(all, /close to your stop loss/);
+  assert.match(result.snapshot.join("\n"), /Outcome: loss, exit at 1\.34120/);
+});

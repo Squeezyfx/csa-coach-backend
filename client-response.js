@@ -46,6 +46,8 @@ const SCORE_KEYS = [
 const FEEDBACK_KEYS = [
   "strengths", "whatYouDidWell", "weaknesses", "whatCostYouProfit",
   "mistakes", "mistakeHub", "mistakeDetectionHub", "aiMistakeDetectionHub",
+  "beginnerSummary", "verdictLabel", "overallScore100", "oneNextAction",
+  "chartRead", "topMistake", "structuredTrade",
 ];
 
 const DASHBOARD_KEYS = [...SCORE_KEYS, ...FEEDBACK_KEYS];
@@ -57,7 +59,7 @@ const RESPONSE_KEYS = [
   "analysisFramework", "selectedStrategy", "strategyAssessment",
   "detectedPair", "detectedTimeframe", "detectedLatestVisibleDate", "finalDateUsed",
   "chartContextStatus", "contextStatus", "chartContextSummary",
-  "analysis", "summary", "coachAdvice", "todaysLesson", "riskComment", "cleanChart",
+  "analysis", "summary", "coachAdvice", "todaysLesson", "riskComment", "cleanChart", "chartOverlay",
   "starterRestricted", "lockedFeatures", "upgradeMessage",
   ...SCORE_KEYS,
   ...FEEDBACK_KEYS,
@@ -92,6 +94,7 @@ export function toJournalRecord(record) {
   if (!isObject(record)) return record;
   const out = pick(record, [
     "analysis", "cleanChart", "analysisFramework", "selectedStrategy", "personalStrategySnapshot",
+    "beginnerSummary", "structuredTrade",
   ]);
   if ("chartDetection" in record) out.chartDetection = pick(record.chartDetection, DETECTION_KEYS);
   if ("dashboard" in record) out.dashboard = slimDashboard(record.dashboard);
