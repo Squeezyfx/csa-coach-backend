@@ -31016,13 +31016,13 @@ app.post("/indicator-access", async (req, res) => {
     const accountNumber = normalizeAccountNumber(req.body?.accountNumber);
     const platform = normalizePlatform(req.body?.platform);
     if (!accountNumber) {
-      const error = new Error("Enter your MT4/MT5 account number: digits only, 4 to 12 of them.");
+      const error = new Error("Enter your MT4 account number: digits only, 4 to 12 of them. The indicator is MT4 only.");
       error.statusCode = 400;
       error.errorType = "invalid_account_number";
       throw error;
     }
     if (!platform) {
-      const error = new Error("Choose MT4 or MT5.");
+      const error = new Error("The indicator is MT4 only. Choose MT4.");
       error.statusCode = 400;
       error.errorType = "invalid_platform";
       throw error;

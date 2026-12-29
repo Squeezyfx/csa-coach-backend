@@ -1,4 +1,4 @@
-// Rules for the bonus MT4/MT5 indicator licence: who may register trading
+// Rules for the bonus MT4-only indicator licence: who may register trading
 // accounts, how many, and when one may be removed again. Pure functions, so the
 // rules can be tested without a database.
 
@@ -28,7 +28,7 @@ export function normalizeAccountNumber(value) {
 
 export function normalizePlatform(value) {
   const platform = String(value ?? "").trim().toLowerCase();
-  return platform === "mt4" || platform === "mt5" ? platform : null;
+  return platform === "mt4" ? platform : null;
 }
 
 export function cleanBroker(value) {
