@@ -32050,6 +32050,7 @@ app.get("/journal-reviews", async (req, res) => {
       success: true,
       reviews: data || [],
       repeatedMistakes: repeated.repeatedMistakes,
+      repeatedMistakePills: repeated.repeatedMistakePills,
       topRepeatedMistake: repeated.topRepeatedMistake,
       repeatedMistakeMessage: repeated.repeatedMistakeMessage,
       entitlement,
@@ -35519,7 +35520,7 @@ ${(visualReview?.strategyMissingInformation || []).length
 
     // Post-trade with the trader's order on the chart: their entry, stop and target beside the plan as it stood when
     // they got in. A failure here never stops the review. ENTRY_COMPARISON=off turns it off.
-    const placedEntry = Number(analysisFacts?.executedOrder?.entryPrice);
+    const placedEntry = Number(structuredTrade?.entryPrice ?? analysisFacts?.executedOrder?.entryPrice);
     if (
       !replay && mode === "post-trade" && marketReference?.ok === true &&
       analysisFacts?.trade?.visible === true && placedEntry > 0 &&
@@ -35559,7 +35560,7 @@ ${(visualReview?.strategyMissingInformation || []).length
         // Marked even when it cannot be made, so today's areas are not used to judge an earlier entry.
         analysisFacts.entryComparison = plan
           ? buildEntryComparison({
-              order: analysisFacts.executedOrder, plan, found, candles, reached, rejected, audit: before.audit,
+              order: { ...(analysisFacts.executedOrder || {}), direction: structuredTrade?.direction || analysisFacts.executedOrder?.direction, entryPrice: structuredTrade?.entryPrice ?? analysisFacts.executedOrder?.entryPrice, stopPrice: structuredTrade?.stopLoss ?? analysisFacts.executedOrder?.stopPrice, targetPrice: structuredTrade?.takeProfit ?? analysisFacts.executedOrder?.targetPrice, userPrices: structuredTrade?.hasAny ? { entryPrice: structuredTrade.entryPrice, stopLoss: structuredTrade.stopLoss, takeProfit: structuredTrade.takeProfit, exitPrice: structuredTrade.exitPrice } : null }, plan, found, candles, reached, rejected, audit: before.audit,
               symbol: analysisFacts?.instrument || submittedInstrument, typedTime,
               zone: marketReference.timezone || resolvedTimezone,
             })

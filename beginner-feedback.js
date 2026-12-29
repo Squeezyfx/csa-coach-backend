@@ -56,7 +56,13 @@ export function parseStructuredTrade(body = {}) {
     takeProfit: parseTradePrice(firstPresent(source, ["takeProfit", "take_profit", "target", "plannedTarget", "planned_target", "tp"])),
     exitPrice: parseTradePrice(firstPresent(source, ["exitPrice", "exit_price", "exit", "closePrice", "close_price"])),
   };
-  trade.hasAny = Object.values(trade).some((value) => value !== null && value !== false);
+  trade.userPriceText = {
+    entryPrice: trade.entryPrice ? cleanText(firstPresent(source, ["entryPrice", "entry_price", "entry", "plannedEntry", "planned_entry"])).replace(/,/g, "") : null,
+    stopLoss: trade.stopLoss ? cleanText(firstPresent(source, ["stopLoss", "stop_loss", "stop", "plannedStop", "planned_stop", "sl"])).replace(/,/g, "") : null,
+    takeProfit: trade.takeProfit ? cleanText(firstPresent(source, ["takeProfit", "take_profit", "target", "plannedTarget", "planned_target", "tp"])).replace(/,/g, "") : null,
+    exitPrice: trade.exitPrice ? cleanText(firstPresent(source, ["exitPrice", "exit_price", "exit", "closePrice", "close_price"])).replace(/,/g, "") : null,
+  };
+  trade.hasAny = Object.values(trade).some((value) => value !== null && value !== false && typeof value !== "object");
   return trade;
 }
 
@@ -73,7 +79,7 @@ export function structuredTradeSummary(trade) {
 }
 
 
-export function structuredTradeMetrics(trade) {
+export function structuredTradeMetrics(trade, symbol = "") {
   if (!trade?.hasAny) return null;
   const { direction, outcome, entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit } = trade;
   const isSell = direction === "sell";
@@ -87,7 +93,8 @@ export function structuredTradeMetrics(trade) {
   const exitNearTarget = near(target);
   const exitNearEntry = near(entry);
   const resultDistance = direction && entry && exit ? (isSell ? entry - exit : exit - entry) : null;
-  const pipSize = entry && entry > 20 && entry < 1000 ? 0.01 : 0.0001;
+  const code = cleanText(symbol || trade?.symbol || trade?.instrument).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const pipSize = code.includes("JPY") || (!code && entry && entry > 20 && entry < 1000) ? 0.01 : 0.0001;
   const resultPips = resultDistance !== null ? Math.round((resultDistance / pipSize) * 10) / 10 : null;
   const resultR = resultDistance !== null && riskDistance
     ? Math.round((resultDistance / riskDistance) * 100) / 100
@@ -102,6 +109,9 @@ export function structuredTradeMetrics(trade) {
     stopOnRiskSide, targetOnProfitSide, riskDistance, rewardDistance, rewardToRisk,
     exitNearStop, exitNearTarget, exitNearEntry, resultR, resultPips, resultDistance, derivedOutcome, outcomeStatus,
     userPrices: { entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit },
+    userPriceText: trade.userPriceText || { entryPrice: entry ? String(entry) : null, stopLoss: stop ? String(stop) : null, takeProfit: target ? String(target) : null, exitPrice: exit ? String(exit) : null },
+    resultPrice: exit,
+    resultPriceSource: exit ? "user_exit" : null,
   };
 }
 
@@ -112,8 +122,9 @@ export function structuredTradeFeedback(trade) {
   const weaknesses = [];
   const nextSteps = [];
   const rrText = m.rewardToRisk !== null ? `${Number(m.rewardToRisk.toFixed(2))} times your risk` : null;
+  const px = (key, value) => m.userPriceText?.[key] || value;
   if (m.stopLoss && m.takeProfit) {
-    const line = `Exit: You provided a stop loss at ${m.stopLoss} and take profit at ${m.takeProfit}${rrText ? `, so planned reward was ${rrText}` : ""}.`;
+    const line = `Exit: You provided a stop loss at ${px("stopLoss", m.stopLoss)} and take profit at ${px("takeProfit", m.takeProfit)}${rrText ? `, so planned reward was ${rrText}` : ""}.`;
     if (m.rewardToRisk !== null && m.rewardToRisk < 1.5) {
       weaknesses.push(`${line} Aim for at least 1.5 times your risk before entering.`);
       nextSteps.push("Next trade, only enter if the target offers at least 1.5 times the stop distance.");
@@ -121,32 +132,32 @@ export function structuredTradeFeedback(trade) {
       strengths.push(line);
     }
   } else if (m.stopLoss) {
-    strengths.push(`Exit: You provided a stop loss at ${m.stopLoss}, so downside was defined.`);
+    strengths.push(`Exit: You provided a stop loss at ${px("stopLoss", m.stopLoss)}, so downside was defined.`);
     weaknesses.push("Exit: No take profit was provided, so planned reward could not be judged.");
     nextSteps.push("Next trade, set the take profit before entry so reward-to-risk is clear.");
   } else if (m.takeProfit) {
-    strengths.push(`Exit: You provided a take profit at ${m.takeProfit}, so the target was defined.`);
+    strengths.push(`Exit: You provided a take profit at ${px("takeProfit", m.takeProfit)}, so the target was defined.`);
     weaknesses.push("Exit: No stop loss was provided, so risk was not defined.");
     nextSteps.push("Next trade, set the stop loss before entry and do not widen it.");
   }
-  if (m.stopLoss && m.stopOnRiskSide === false) weaknesses.push(`Exit: Stop loss at ${m.stopLoss} is on the wrong side of your ${m.direction || "trade"} entry at ${m.entryPrice}; check the numbers.`);
-  if (m.takeProfit && m.targetOnProfitSide === false) weaknesses.push(`Exit: Take profit at ${m.takeProfit} is on the wrong side of your ${m.direction || "trade"} entry at ${m.entryPrice}; check the numbers.`);
+  if (m.stopLoss && m.stopOnRiskSide === false) weaknesses.push(`Exit: Stop loss at ${px("stopLoss", m.stopLoss)} is on the wrong side of your ${m.direction || "trade"} entry at ${px("entryPrice", m.entryPrice)}; check the numbers.`);
+  if (m.takeProfit && m.targetOnProfitSide === false) weaknesses.push(`Exit: Take profit at ${px("takeProfit", m.takeProfit)} is on the wrong side of your ${m.direction || "trade"} entry at ${px("entryPrice", m.entryPrice)}; check the numbers.`);
 
   if (m.resultPips !== null) {
     const sign = m.resultPips > 0 ? "+" : "";
-    const line = `Result so far: ${sign}${m.resultPips} pips${m.resultR !== null ? ` (${sign}${m.resultR}R)` : ""} from your entry ${m.entryPrice} to ${m.exitPrice}.`;
+    const line = `Result so far: ${sign}${m.resultPips} pips${m.resultR !== null ? ` (${sign}${m.resultR}R)` : ""} from your entry ${px("entryPrice", m.entryPrice)} to your exit ${px("exitPrice", m.exitPrice)}.`;
     (m.derivedOutcome === "loss" ? weaknesses : strengths).push(line);
   }
   if (m.derivedOutcome === "loss" && m.exitNearStop) {
-    strengths.push(`Trade management: You exited at ${m.exitPrice}, close to your stop loss at ${m.stopLoss}, so the loss stayed close to plan${m.resultR !== null ? ` (${m.resultR}R)` : ""}.`);
+    strengths.push(`Trade management: You exited at ${px("exitPrice", m.exitPrice)}, close to your stop loss at ${px("stopLoss", m.stopLoss)}, so the loss stayed close to plan${m.resultR !== null ? ` (${m.resultR}R)` : ""}.`);
     nextSteps.push("Keep honouring the stop; fix entry location/confirmation next trade rather than widening risk.");
   } else if (m.derivedOutcome === "win" && m.exitNearTarget) {
-    strengths.push(`Trade management: You exited at ${m.exitPrice}, close to your take profit at ${m.takeProfit}, so the plan was followed through${m.resultR !== null ? ` (${m.resultR}R)` : ""}.`);
+    strengths.push(`Trade management: You exited at ${px("exitPrice", m.exitPrice)}, close to your take profit at ${px("takeProfit", m.takeProfit)}, so the plan was followed through${m.resultR !== null ? ` (${m.resultR}R)` : ""}.`);
   } else if (m.outcome && m.outcome !== "open") {
     const line = `Trade management: This ${m.direction || "trade"} closed as a ${m.outcome}${m.exitPrice ? ` at ${m.exitPrice}` : ""}${m.resultR !== null ? ` (${m.resultR}R)` : ""}; compare the exit with your stop ${m.stopLoss ?? "not provided"} and target ${m.takeProfit ?? "not provided"}.`;
     (m.derivedOutcome === "loss" ? weaknesses : strengths).push(line);
   } else if (m.exitPrice) {
-    strengths.push(`Trade management: Exit recorded at ${m.exitPrice}, so management can be reviewed against your stop and target.`);
+    strengths.push(`Trade management: Exit recorded at ${px("exitPrice", m.exitPrice)}, so management can be reviewed against your stop and target.`);
   }
   return { strengths, weaknesses, nextSteps, metrics: m };
 }
@@ -188,11 +199,28 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null) {
   if (!trade?.hasAny || !isObject(feedback)) return feedback;
   const structured = structuredTradeFeedback(trade);
   const cleanList = (items, additions) => {
-    const kept = (Array.isArray(items) ? items : []).filter((item) => !contradictsStructured(typeof item === "string" ? item : item?.title || item?.text || item?.summary, trade));
+    const kept = (Array.isArray(items) ? items : []).map((item) => typeof item === "string" ? exactify(item) : item).filter((item) => !contradictsStructured(typeof item === "string" ? item : item?.title || item?.text || item?.summary, trade));
     for (const addition of additions) if (!kept.some((item) => cleanText(item).toLowerCase() === addition.toLowerCase())) kept.push(addition);
     return kept;
   };
   const out = { ...feedback };
+  const geometryTrade = feedback.chartGeometry?.trade || {};
+  const exactPairs = [
+    [geometryTrade.entry, trade.userPriceText?.entryPrice || trade.entryPrice],
+    [geometryTrade.stop, trade.userPriceText?.stopLoss || trade.stopLoss],
+    [geometryTrade.targets?.[0], trade.userPriceText?.takeProfit || trade.takeProfit],
+    [geometryTrade.exit, trade.userPriceText?.exitPrice || trade.exitPrice],
+  ].filter(([from,to]) => from && to && Number(from) !== Number(to));
+  const exactify = (value) => {
+    if (typeof value !== "string") return value;
+    let text = value;
+    for (const [from,to] of exactPairs) {
+      for (const variant of [String(from), Number(from).toFixed(5), Number(from).toFixed(3)]) {
+        text = text.split(variant).join(String(to));
+      }
+    }
+    return text;
+  };
   out.strengths = cleanList(feedback.strengths, structured.strengths);
   out.weaknesses = cleanList(feedback.weaknesses, structured.weaknesses);
   out.nextSteps = cleanList(feedback.nextSteps, structured.nextSteps);
@@ -203,10 +231,21 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null) {
     out.mistakes = feedback.mistakes.filter((item) => !contradictsStructured(item?.title || item, trade));
   }
   for (const key of ["analysis", "summary", "nextAction", "riskComment", "todaysLesson"]) {
-    if (typeof feedback[key] === "string") out[key] = sanitizeText(feedback[key], trade, structured);
+    if (typeof feedback[key] === "string") out[key] = exactify(sanitizeText(feedback[key], trade, structured));
   }
-  if (Array.isArray(feedback.coachAdvice)) out.coachAdvice = feedback.coachAdvice.map((item) => sanitizeText(item, trade, structured));
-  if (Array.isArray(feedback.tradeSnapshot)) out.tradeSnapshot = feedback.tradeSnapshot.map((item) => sanitizeText(item, trade, structured));
+  if (Array.isArray(feedback.coachAdvice)) out.coachAdvice = feedback.coachAdvice.map((item) => exactify(sanitizeText(item, trade, structured)));
+  if (Array.isArray(feedback.tradeSnapshot)) out.tradeSnapshot = feedback.tradeSnapshot.map((item) => exactify(sanitizeText(item, trade, structured)));
+  if (feedback.chartGeometry?.trade) {
+    out.chartGeometry = { ...feedback.chartGeometry, trade: { ...feedback.chartGeometry.trade,
+      entry: trade.entryPrice ?? feedback.chartGeometry.trade.entry,
+      stop: trade.stopLoss ?? feedback.chartGeometry.trade.stop,
+      targets: trade.takeProfit ? [trade.takeProfit] : feedback.chartGeometry.trade.targets,
+      exit: trade.exitPrice ?? feedback.chartGeometry.trade.exit,
+      userPrices: structured.metrics?.userPrices || null,
+      userPriceText: structured.metrics?.userPriceText || null,
+      coachPrices: { entryPrice: geometryTrade.entry ?? null, stopLoss: geometryTrade.stop ?? null, takeProfit: geometryTrade.targets?.[0] ?? null },
+    }};
+  }
   if (isObject(feedback.riskManagement) && typeof feedback.riskManagement.summary === "string" && contradictsStructured(feedback.riskManagement.summary, trade)) {
     out.riskManagement = { ...feedback.riskManagement, summary: structured.strengths[0] || structured.weaknesses[0] || feedback.riskManagement.summary };
   }
@@ -330,7 +369,7 @@ export function buildChartRead({ facts = {}, finalFeedback = {}, structuredTrade
     : "No clear directional bias yet — more price action is needed.";
 
   const candidates = collectAreaCandidates({ facts, finalFeedback, chartOverlay });
-  const currentPrice = parseTradePrice(facts.currentPrice) || structuredTrade?.exitPrice || structuredTrade?.entryPrice || null;
+  const currentPrice = structuredTrade?.exitPrice || parseTradePrice(facts.currentPrice) || structuredTrade?.entryPrice || null;
   const byKind = (regex) => candidates.filter((a) => regex.test(cleanText(a.areaType)) || regex.test(cleanText(a.levelText)));
   const nearest = (list, side) => {
     const priced = list.filter((a) => a.price);
@@ -366,6 +405,8 @@ export function buildChartRead({ facts = {}, finalFeedback = {}, structuredTrade
 
   return {
     trend, support, resistance, location, lastCandles, currentPrice,
+    resultPrice: structuredTrade?.exitPrice || null,
+    resultPriceSource: structuredTrade?.exitPrice ? "user_exit" : "chart_current",
     supportPrice: supportArea?.price ?? null,
     resistancePrice: resistanceArea?.price ?? null,
     zones: candidates.slice(0, 6).map((a) => ({ kind: cleanText(a.areaType) || "level", label: areaText(a), price: a.price ?? null })),
@@ -430,6 +471,9 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
     oneNextAction,
     chartRead: buildChartRead({ facts, finalFeedback, structuredTrade, chartOverlay }),
     tradeMetrics: structured.metrics,
+    userPrices: structured.metrics?.userPrices || null,
+    userPriceText: structured.metrics?.userPriceText || null,
+    coachPrices: finalFeedback.chartGeometry?.trade?.coachPrices || null,
     structuredFeedback: { strengths: structured.strengths, weaknesses: structured.weaknesses },
     topMistake,
     structuredTrade: structuredTrade?.hasAny ? structuredTrade : null,
@@ -515,31 +559,62 @@ function reviewMistakeTitles(review) {
  * Aggregate repeated mistakes across journal reviews. Available to Starter:
  * naming the pattern is the free teaser; the fix plan stays Pro.
  */
+const MISTAKE_PILLS = [
+  [/chasing|chase price|fomo/i, "chasing_price", "Chasing price"],
+  [/stop.*tight|tight stop|stop inside|stop too close/i, "stop_too_tight", "Stop too tight"],
+  [/no confirmation|no trigger|entered too early|early entry/i, "no_confirmation", "No confirmation"],
+  [/over.?risk|risk.*too (big|high)|position.*too big/i, "over_risking", "Over-risking"],
+  [/trading news|news trade/i, "trading_news", "Trading news"],
+  [/late entry|entered late|entry.*late/i, "late_entry", "Late entry"],
+  [/no take profit|no target/i, "no_take_profit", "No take profit"],
+  [/no stop/i, "no_stop_loss", "No stop loss"],
+  [/against the trend/i, "against_trend", "Against the trend"],
+  [/target past|target.*beyond/i, "target_too_far", "Target too far"],
+];
+export function mistakePillForTitle(title) {
+  const clean = cleanText(title);
+  const found = MISTAKE_PILLS.find(([regex]) => regex.test(clean));
+  if (found) return { id: found[1], label: found[2] };
+  return { id: clean.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "review", label: clean };
+}
 export function aggregateRepeatedMistakes(reviews = []) {
   const list = Array.isArray(reviews) ? reviews : [];
   const totalReviews = list.length;
   const counts = new Map();
   for (const review of list) {
+    const seen = new Set();
     for (const title of reviewMistakeTitles(review)) {
-      const key = title.toLowerCase();
-      const existing = counts.get(key) || { title, count: 0 };
+      const pill = mistakePillForTitle(title);
+      if (seen.has(pill.id)) continue;
+      seen.add(pill.id);
+      const existing = counts.get(pill.id) || { id: pill.id, label: pill.label, title: pill.label, count: 0 };
       existing.count += 1;
-      counts.set(key, existing);
+      counts.set(pill.id, existing);
     }
   }
   const repeatedMistakes = [...counts.values()]
-    .map((item) => ({
-      ...item,
-      totalReviews,
-      share: totalReviews ? Math.round((item.count / totalReviews) * 100) / 100 : 0,
-    }))
-    .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
+    .map((item) => {
+      const share = totalReviews ? Math.round((item.count / totalReviews) * 100) / 100 : 0;
+      const severity = item.count >= 3 || share >= 0.5 ? "high" : item.count === 2 ? "medium" : "low";
+      return {
+        ...item,
+        totalReviews,
+        share,
+        severity,
+        severityLabel: severity === "high" ? "Fix first" : severity === "medium" ? "Repeating" : "Watch",
+        tone: severity === "high" ? "red" : severity === "medium" ? "amber" : "teal",
+        color: severity === "high" ? "red" : severity === "medium" ? "amber" : "teal",
+        displayText: `${item.label} ×${item.count}`,
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   const topRepeatedMistake = repeatedMistakes.find((item) => item.count >= 2) || null;
   return {
     repeatedMistakes,
+    repeatedMistakePills: repeatedMistakes,
     topRepeatedMistake,
     repeatedMistakeMessage: topRepeatedMistake
-      ? `Repeated in ${topRepeatedMistake.count} of ${totalReviews} reviews: ${topRepeatedMistake.title.toLowerCase()}.`
+      ? `Repeated in ${topRepeatedMistake.count} of ${totalReviews} reviews: ${topRepeatedMistake.label.toLowerCase()}.`
       : totalReviews >= 2
         ? "No single mistake has repeated yet — keep reviewing to reveal the pattern."
         : "Run one more review to see which mistake repeats.",

@@ -177,3 +177,27 @@ test("open unknown outcome stays open, journal notes strip unknown columns", asy
   const { sanitizeJournalNoteUpdate } = await import("../journal-notes.js");
   assert.deepEqual(sanitizeJournalNoteUpdate({notes:"hello", entryPrice:1.1359, overallScore100:71}), {user_notes:"hello"});
 });
+
+test("round2 exact prices, exit wins, repeated mistake pills", async () => {
+  const { structuredTradeMetrics, reconcileStructuredTradeFeedback } = await import("../beginner-feedback.js");
+  const eur = parseStructuredTrade({ direction:"sell", outcome:"open_unknown", entryPrice:"1.1359", stopLoss:"1.1383", exitPrice:"1.12408" });
+  const m = structuredTradeMetrics(eur, "EURUSD");
+  assert.equal(m.resultPips, 118.2); assert.equal(m.resultR, 4.92); assert.equal(m.resultPriceSource, "user_exit");
+  const summary = buildBeginnerSummary({ finalFeedback:{scores:{overall:71},weaknesses:["No take profit"],chartGeometry:{trade:{entry:1.13576,stop:1.13838,targets:[]}}}, facts:{currentPrice:1.13354,instrument:"EURUSD"}, structuredTrade:eur });
+  assert.equal(summary.chartRead.currentPrice, 1.12408);
+  assert.equal(summary.userPriceText.entryPrice, "1.1359");
+  const aud = parseStructuredTrade({direction:"sell",outcome:"open",entryPrice:"111.62",stopLoss:"111.73",takeProfit:"110.92",exitPrice:"111.19"});
+  const am = structuredTradeMetrics(aud, "AUDJPY");
+  assert.deepEqual(am.userPrices, {entryPrice:111.62,stopLoss:111.73,takeProfit:110.92,exitPrice:111.19});
+  assert.equal(am.resultPips, 43); assert.equal(am.rewardToRisk, 6.36);
+  const rec = reconcileStructuredTradeFeedback({strengths:["Your entry 111.616 stop 111.717 target 110.879"],chartGeometry:{trade:{entry:111.616,stop:111.717,targets:[110.879]}}}, aud);
+  assert.match(rec.strengths.join(" "), /111\.62 stop 111\.73 target 110\.92/);
+  assert.equal(rec.chartGeometry.trade.entry, 111.62);
+  const pills = aggregateRepeatedMistakes([
+    {mistakes:[{title:"Chasing price"}]},{mistakes:[{title:"Chasing price"}]},{mistakes:[{title:"Stop too tight"}]},{mistakes:[{title:"No take profit"}]},
+  ]);
+  assert.equal(pills.repeatedMistakePills[0].label, "Chasing price");
+  assert.equal(pills.repeatedMistakePills[0].count, 2);
+  assert.equal(pills.repeatedMistakePills[0].severity, "high");
+  assert.equal(pills.repeatedMistakePills[0].tone, "red");
+});

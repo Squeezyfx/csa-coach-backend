@@ -1248,3 +1248,20 @@ test("structured typed stop/target fill chart order gaps and loss exit is manage
   assert.match(all, /close to your stop loss/);
   assert.match(result.snapshot.join("\n"), /Outcome: loss, exit at 1\.34120/);
 });
+
+test("round2 pillars exit wins current price and exact AUDJPY prices", () => {
+  const facts={instrument:"AUDJPY",direction:"bearish",analysisType:"post-trade",trade:{visible:true,direction:"sell"},executedOrder:{direction:"sell",entryPrice:111.616,stopPrice:111.717,targetPrice:110.879,approximate:true},structuredTrade:{hasAny:true,direction:"sell",outcome:"open",entryPrice:111.62,stopLoss:111.73,takeProfit:110.92,exitPrice:111.19,userPriceText:{entryPrice:"111.62",stopLoss:"111.73",takeProfit:"110.92",exitPrice:"111.19"}},currentPrice:111.5,risk:{stopShown:true,targetShown:true},selectorDiagnostics:levels([110.9,111.8]),entryTrigger:{found:false,candlesChecked:48}};
+  const result=assessTradePillars({facts,area:{direction:"sell",authoritativeCenter:111.62},hasValidatedArea:true});
+  const all=[...compilePillarItems(result.strengths),...compilePillarItems(result.weaknesses),...result.snapshot].join("\n");
+  assert.match(all,/111\.62/); assert.match(all,/111\.73/); assert.match(all,/110\.92/);
+  assert.doesNotMatch(all,/111\.616|111\.717|110\.879|Price is now 111\.500/);
+  assert.match(all,/\+43 pips/);
+  assert.equal(result.geometry.entry,111.62); assert.equal(result.geometry.stop,111.73); assert.deepEqual(result.geometry.targets,[110.92]);
+});
+test("round2 pillars EURUSD exit 118.2 pips 4.92R not current", () => {
+  const facts={instrument:"EURUSD",direction:"bearish",analysisType:"post-trade",trade:{visible:true,direction:"sell"},executedOrder:{direction:"sell",entryPrice:1.13576,stopPrice:1.13838},structuredTrade:{hasAny:true,direction:"sell",outcome:"open",entryPrice:1.1359,stopLoss:1.1383,exitPrice:1.12408,userPriceText:{entryPrice:"1.1359",stopLoss:"1.1383",exitPrice:"1.12408"}},currentPrice:1.13354,risk:{stopShown:true,targetShown:false},selectorDiagnostics:levels([1.121,1.139]),entryTrigger:{found:false,candlesChecked:48}};
+  const result=assessTradePillars({facts,area:{direction:"sell",authoritativeCenter:1.1359},hasValidatedArea:true});
+  const all=[...compilePillarItems(result.strengths),...compilePillarItems(result.weaknesses),...result.snapshot].join("\n");
+  assert.match(all,/\+118\.2 pips \(\+4\.92R\)/);
+  assert.doesNotMatch(all,/1\.13576|1\.13838|Price is now 1\.13354/);
+});
