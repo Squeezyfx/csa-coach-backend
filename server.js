@@ -31865,7 +31865,7 @@ async function loadRefundEligibility(userId) {
       ? mapPriceIdToPlan(priceId)
       : String(subscription.metadata?.plan_code || profile.subscription_plan || "starter").toLowerCase();
   const [invoiceList, refundList] = await Promise.all([
-    stripe.invoices.list({ subscription: subscription.id, limit: 100 }),
+    stripe.invoices.list({ subscription: subscription.id, limit: 100, expand: ["data.payments"] }),
     profile.stripe_customer_id
       ? stripe.refunds.list({ customer: profile.stripe_customer_id, limit: 100 }).catch(() => ({ data: [] }))
       : Promise.resolve({ data: [] }),
