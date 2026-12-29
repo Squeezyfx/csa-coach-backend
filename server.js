@@ -11,6 +11,7 @@ import { biasHeadline, noWeaknessLine } from "./review-wording.js";
 import { createAnalysisSlots, normalizeQueueTicket } from "./analysis-slots.js";
 import { attemptLimitsFromEnv, createAttemptLimiter, exemptEmailsFromEnv } from "./attempt-limiter.js";
 import { isMissingStripeCustomer } from "./stripe-customer.js";
+import { evaluateRefundEligibility, formatMoney } from "./refund-eligibility.js";
 import { usagePeriodStart } from "./usage-period.js";
 import { readFileSync as readSupportGuideFile } from "node:fs";
 import {
@@ -31819,6 +31820,209 @@ app.post("/create-billing-portal-session", async (req, res) => {
       errorType: error.errorType || "billing_portal_failed",
       details: error.message,
     });
+  }
+});
+
+
+// --- 7-day first-payment self-serve refund ---------------------------------
+// Normal cancellation stays in the Stripe billing portal (period-end). This
+// is the separate refund promise: within 7 days of the FIRST successful
+// payment, cancel immediately and refund that payment in full.
+const refundAttempts = new Map(); // userId -> timestamps (in-memory rate limit)
+const refundInFlight = new Set();
+
+function refundRateLimited(userId, maxPerHour) {
+  const now = Date.now();
+  const list = (refundAttempts.get(userId) || []).filter((t) => now - t < 3600 * 1000);
+  if (list.length >= maxPerHour) return true;
+  list.push(now);
+  refundAttempts.set(userId, list);
+  return false;
+}
+
+async function loadRefundEligibility(userId) {
+  const profileResult = await supabaseAdmin
+    .from("profiles")
+    .select("id, email, full_name, subscription_plan, subscription_status, stripe_customer_id, stripe_subscription_id")
+    .eq("id", userId)
+    .single();
+  if (profileResult.error || !profileResult.data) {
+    const error = new Error("Your CSA Coach profile could not be found.");
+    error.statusCode = 403;
+    throw error;
+  }
+  const profile = profileResult.data;
+  if (!profile.stripe_subscription_id) {
+    return { profile, eligibility: evaluateRefundEligibility({ profile, userId, nowMs: Date.now() }) };
+  }
+  const subscription = await stripe.subscriptions.retrieve(profile.stripe_subscription_id, {
+    expand: ["items.data.price", "latest_invoice"],
+  });
+  const firstItem = subscription.items?.data?.[0] || null;
+  const priceId = typeof firstItem?.price === "string" ? firstItem.price : firstItem?.price?.id || "";
+  const planCode =
+    mapPriceIdToPlan(priceId) !== "starter"
+      ? mapPriceIdToPlan(priceId)
+      : String(subscription.metadata?.plan_code || profile.subscription_plan || "starter").toLowerCase();
+  const [invoiceList, refundList] = await Promise.all([
+    stripe.invoices.list({ subscription: subscription.id, limit: 100 }),
+    profile.stripe_customer_id
+      ? stripe.refunds.list({ customer: profile.stripe_customer_id, limit: 100 }).catch(() => ({ data: [] }))
+      : Promise.resolve({ data: [] }),
+  ]);
+  const eligibility = evaluateRefundEligibility({
+    profile,
+    subscription,
+    invoices: invoiceList.data || [],
+    refunds: refundList.data || [],
+    userId,
+    planCode,
+    nowMs: Date.now(),
+  });
+  return { profile, subscription, eligibility };
+}
+
+function publicEligibility(eligibility) {
+  if (!eligibility) return { eligible: false };
+  const { eligible, reason, message, action, planCode, amount, currency, paidAt, refundDeadline } = eligibility;
+  return {
+    eligible,
+    reason,
+    message,
+    action: action || null,
+    planCode: planCode || null,
+    amount: amount ?? null,
+    currency: currency || null,
+    amountFormatted: amount ? formatMoney(amount, currency) : null,
+    paidAt: paidAt || null,
+    refundDeadline: refundDeadline || null,
+  };
+}
+
+app.get("/refund-eligibility", async (req, res) => {
+  try {
+    requireStripeConfigured();
+    const requestAuth = await getRequestUser(req);
+    if (refundRateLimited(requestAuth.user.id, 30)) {
+      return res.status(429).json({ success: false, error: "Too many refund checks. Please wait and try again.", errorType: "refund_rate_limited" });
+    }
+    const { eligibility } = await loadRefundEligibility(requestAuth.user.id);
+    return res.json({ success: true, ...publicEligibility(eligibility) });
+  } catch (error) {
+    const statusCode = Number(error?.statusCode) || 500;
+    console.error("Refund eligibility error:", error);
+    return res.status(statusCode).json({
+      success: false,
+      error: statusCode >= 500 ? "Refund eligibility could not be checked." : error.message,
+      errorType: error.errorType || "refund_eligibility_failed",
+    });
+  }
+});
+
+app.post("/request-refund", async (req, res) => {
+  let lockedUserId = "";
+  try {
+    requireStripeConfigured();
+    const requestAuth = await getRequestUser(req);
+    const userId = requestAuth.user.id;
+    if (req.body?.confirm !== true) {
+      return res.status(400).json({
+        success: false,
+        error: "Please confirm that you want to cancel immediately and refund your first payment in full.",
+        errorType: "refund_confirmation_required",
+      });
+    }
+    if (refundInFlight.has(userId)) {
+      return res.status(409).json({ success: false, error: "A refund request is already being processed for your account.", errorType: "refund_in_progress" });
+    }
+    if (refundRateLimited(userId, 5)) {
+      return res.status(429).json({ success: false, error: "Too many refund requests. Please wait and try again, or contact support.", errorType: "refund_rate_limited" });
+    }
+    refundInFlight.add(userId);
+    lockedUserId = userId;
+    const reason = String(req.body?.reason || "").trim().slice(0, 200);
+
+    const { subscription, eligibility } = await loadRefundEligibility(userId);
+    if (!eligibility.eligible) {
+      return res.status(409).json({
+        success: false,
+        error: eligibility.message,
+        errorType: eligibility.reason || "refund_not_eligible",
+        ...publicEligibility(eligibility),
+      });
+    }
+
+    let refund = null;
+    if (eligibility.action === "refund_and_cancel") {
+      // Refund first: if cancelling then fails, a retry completes the cancel
+      // (cancel_only_already_refunded) instead of leaving the user with
+      // neither access nor money.
+      refund = await stripe.refunds.create(
+        {
+          ...(eligibility.chargeId
+            ? { charge: eligibility.chargeId }
+            : { payment_intent: eligibility.paymentIntentId }),
+          amount: eligibility.amount,
+          reason: "requested_by_customer",
+          metadata: {
+            supabase_user_id: userId,
+            subscription_id: eligibility.subscriptionId,
+            refund_policy: "7_day_first_payment",
+            ...(reason ? { customer_reason: reason } : {}),
+          },
+        },
+        { idempotencyKey: `csa-refund-7day-${eligibility.subscriptionId}-${eligibility.chargeId || eligibility.paymentIntentId}` }
+      );
+    }
+
+    const cancelled = await stripe.subscriptions.cancel(
+      eligibility.subscriptionId,
+      {
+        cancellation_details: {
+          feedback: "other",
+          comment: "7-day first-payment refund requested in CSA Coach",
+        },
+      },
+      { idempotencyKey: `csa-refund-cancel-${eligibility.subscriptionId}` }
+    );
+
+    // Downgrade profile + revoke HighLevel bonus course/indicator access via
+    // the same path the Stripe webhook uses. The webhook will also fire and
+    // is idempotent.
+    await updateProfileFromStripeSubscription(
+      cancelled,
+      `refund-7day:${eligibility.subscriptionId}:${refund?.id || eligibility.existingRefundId || "cancel-only"}`
+    );
+    console.log(
+      `[refund] user=${userId} subscription=${eligibility.subscriptionId} refund=${refund?.id || eligibility.existingRefundId || "existing"} amount=${eligibility.amount} ${eligibility.currency}`
+    );
+
+    return res.json({
+      success: true,
+      refunded: true,
+      refundId: refund?.id || eligibility.existingRefundId || null,
+      refundStatus: refund?.status || "already_refunded",
+      amount: eligibility.amount,
+      currency: eligibility.currency,
+      amountFormatted: formatMoney(eligibility.amount, eligibility.currency),
+      subscriptionStatus: cancelled.status,
+      planCode: "starter",
+      message:
+        "Your subscription has been cancelled immediately and your first payment refunded in full to your original payment method. Your bank may take several business days to show it. Paid access, bonus course and indicator access have been removed.",
+    });
+  } catch (error) {
+    const statusCode = Number(error?.statusCode) || 500;
+    console.error("Request refund error:", error);
+    return res.status(statusCode).json({
+      success: false,
+      error:
+        statusCode >= 500
+          ? "Your refund could not be completed. Please try again or contact support — do not pay again."
+          : error.message,
+      errorType: error.errorType || "refund_failed",
+    });
+  } finally {
+    if (lockedUserId) refundInFlight.delete(lockedUserId);
   }
 });
 
