@@ -639,7 +639,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
   const structuredStop = num(structured?.stopLoss);
   const structuredTarget = num(structured?.takeProfit);
   const structuredExit = num(structured?.exitPrice);
-  const structuredOutcome = ["win", "loss", "breakeven"].includes(structured?.outcome) ? structured.outcome : null;
+  const structuredOutcome = ["win", "loss", "breakeven"].includes(structured?.outcome) ? structured.outcome : structured?.outcome === "open" ? "open" : null;
   const tradeVisible = facts?.trade?.visible === true || Boolean(structuredDirection && structuredEntry !== null);
   const chartOrder = tradeVisible && facts?.executedOrder ? facts.executedOrder : null;
   // Trader-typed structured levels fill gaps in chart-read order lines. This
@@ -648,12 +648,16 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
   const order = chartOrder || (structuredDirection && structuredEntry !== null)
     ? {
         ...(chartOrder || {}),
-        direction: chartOrder?.direction || structuredDirection,
-        entryPrice: num(chartOrder?.entryPrice) ?? structuredEntry,
-        stopPrice: num(chartOrder?.stopPrice) ?? structuredStop,
-        targetPrice: num(chartOrder?.targetPrice) ?? structuredTarget,
-        exitPrice: num(chartOrder?.exitPrice) ?? structuredExit,
-        outcome: chartOrder?.outcome || structuredOutcome,
+        // Trader-typed exact values win over chart-read estimates: shifting
+        // them caused false wrong-side SL and misread-price feedback.
+        direction: structuredDirection || chartOrder?.direction,
+        entryPrice: structuredEntry ?? num(chartOrder?.entryPrice),
+        stopPrice: structuredStop ?? num(chartOrder?.stopPrice),
+        targetPrice: structuredTarget ?? num(chartOrder?.targetPrice),
+        exitPrice: structuredExit ?? num(chartOrder?.exitPrice),
+        outcome: structuredOutcome || chartOrder?.outcome,
+        userPrices: { entryPrice: structuredEntry, stopLoss: structuredStop, takeProfit: structuredTarget, exitPrice: structuredExit },
+        coachPrices: { entryPrice: num(chartOrder?.entryPrice), stopLoss: num(chartOrder?.stopPrice), takeProfit: num(chartOrder?.targetPrice) },
         structured: Boolean(structured?.hasAny),
       }
     : null;

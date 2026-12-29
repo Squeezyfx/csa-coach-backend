@@ -152,3 +152,28 @@ test("chart read uses active areas and annotations explain unavailable marked im
   assert.equal(summary.annotations.levelHints.length, 2);
   assert.equal(summary.tradeMetrics.rewardToRisk, 2);
 });
+
+test("EURUSD sell in profit is never Loss review; SL above entry is correct", async () => {
+  const { structuredTradeMetrics, structuredTradeFeedback } = await import("../beginner-feedback.js");
+  const trade = parseStructuredTrade({ direction:"sell", outcome:"unknown", entryPrice:1.1359, stopLoss:1.1383, exitPrice:1.12408 });
+  const m = structuredTradeMetrics(trade);
+  assert.equal(m.stopOnRiskSide, true);
+  assert.equal(m.derivedOutcome, "win");
+  assert.equal(m.outcomeStatus, "profit");
+  assert.equal(m.resultPips, 118.2);
+  assert.equal(m.resultR, 4.92);
+  const summary = buildBeginnerSummary({ finalFeedback:{ scores:{overall:71,setup:80,entry:65,risk:68}, verdictLabel:"Loss review: fix no take profit", weaknesses:["Exit: Stop loss at 1.1383 is on the wrong side of your sell entry at 1.1359","Exit: No take profit was provided"] }, structuredTrade:trade });
+  assert.doesNotMatch(summary.verdictLabel, /Loss review/);
+  assert.match(summary.verdictLabel, /Profit review/);
+  assert.equal(summary.resultPips, 118.2);
+  assert.match(summary.scoreExplanation, /setup 80/);
+  assert.doesNotMatch(JSON.stringify(structuredTradeFeedback(trade)), /wrong side/);
+});
+
+test("open unknown outcome stays open, journal notes strip unknown columns", async () => {
+  const trade = parseStructuredTrade({ direction:"buy", outcome:"open", entryPrice:0.82855, stopLoss:0.8269, takeProfit:0.8341 });
+  const summary = buildBeginnerSummary({ finalFeedback:{scores:{overall:71},weaknesses:["Entered too early"]}, structuredTrade:trade });
+  assert.match(summary.verdictLabel, /Open-trade review/);
+  const { sanitizeJournalNoteUpdate } = await import("../journal-notes.js");
+  assert.deepEqual(sanitizeJournalNoteUpdate({notes:"hello", entryPrice:1.1359, overallScore100:71}), {user_notes:"hello"});
+});

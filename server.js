@@ -105,6 +105,7 @@ import { phaseContexts } from "./phase-context.js";
 import { entrySelectionDirection, alignedMarketState } from "./review-direction.js";
 import { slimResponseEnabled, toClientResponse, toJournalRecord } from "./client-response.js";
 import { parseStructuredTrade, structuredTradeSummary, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
+import { sanitizeJournalNoteUpdate, plainJournalError } from "./journal-notes.js";
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 
@@ -32065,8 +32066,20 @@ app.get("/journal-reviews", async (req, res) => {
           ? error.message
           : "Your journal could not be loaded.",
       errorType: error.errorType || "journal_load_failed",
-      details: error.message,
     });
+  }
+});
+
+app.patch("/journal-reviews/:id/notes", async (req, res) => {
+  try {
+    const requestAuth = await getRequestUser(req);
+    const updates = sanitizeJournalNoteUpdate(req.body || {});
+    const { data, error } = await supabaseAdmin.from("chart_reviews").update(updates).eq("id", req.params.id).eq("user_id", requestAuth.user.id).select("id,user_notes").single();
+    if (error) throw error;
+    return res.json({ success: true, review: data });
+  } catch (error) {
+    const statusCode = Number(error?.statusCode) || 500;
+    return res.status(statusCode).json({ success: false, error: [401,403].includes(statusCode) ? error.message : plainJournalError(error), errorType: "journal_notes_save_failed" });
   }
 });
 

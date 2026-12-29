@@ -30,6 +30,7 @@ export function normalizeTradeOutcome(value) {
   if (["win", "won", "winner", "profit", "take_profit", "tp"].includes(text)) return "win";
   if (["loss", "lost", "loser", "stop_loss", "stopped_out", "sl"].includes(text)) return "loss";
   if (["breakeven", "break_even", "be", "scratch"].includes(text)) return "breakeven";
+  if (["open", "unknown", "open_unknown", "still_open", "running"].includes(text)) return "open";
   return null;
 }
 
@@ -85,13 +86,22 @@ export function structuredTradeMetrics(trade) {
   const exitNearStop = near(stop);
   const exitNearTarget = near(target);
   const exitNearEntry = near(entry);
-  const resultR = direction && entry && exit && riskDistance
-    ? Math.round(((isSell ? entry - exit : exit - entry) / riskDistance) * 100) / 100
+  const resultDistance = direction && entry && exit ? (isSell ? entry - exit : exit - entry) : null;
+  const pipSize = entry && entry > 20 && entry < 1000 ? 0.01 : 0.0001;
+  const resultPips = resultDistance !== null ? Math.round((resultDistance / pipSize) * 10) / 10 : null;
+  const resultR = resultDistance !== null && riskDistance
+    ? Math.round((resultDistance / riskDistance) * 100) / 100
     : null;
+  const derivedOutcome = outcome && outcome !== "open" ? outcome
+    : resultDistance === null ? "open"
+    : Math.abs(resultDistance) <= Math.max(entry * 0.0002, riskDistance ? riskDistance * 0.05 : 0) ? "breakeven"
+    : resultDistance > 0 ? "win" : "loss";
+  const outcomeStatus = derivedOutcome === "win" ? "profit" : derivedOutcome;
   return {
     direction, outcome, entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit,
     stopOnRiskSide, targetOnProfitSide, riskDistance, rewardDistance, rewardToRisk,
-    exitNearStop, exitNearTarget, exitNearEntry, resultR,
+    exitNearStop, exitNearTarget, exitNearEntry, resultR, resultPips, resultDistance, derivedOutcome, outcomeStatus,
+    userPrices: { entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit },
   };
 }
 
@@ -122,14 +132,19 @@ export function structuredTradeFeedback(trade) {
   if (m.stopLoss && m.stopOnRiskSide === false) weaknesses.push(`Exit: Stop loss at ${m.stopLoss} is on the wrong side of your ${m.direction || "trade"} entry at ${m.entryPrice}; check the numbers.`);
   if (m.takeProfit && m.targetOnProfitSide === false) weaknesses.push(`Exit: Take profit at ${m.takeProfit} is on the wrong side of your ${m.direction || "trade"} entry at ${m.entryPrice}; check the numbers.`);
 
-  if (m.outcome === "loss" && m.exitNearStop) {
+  if (m.resultPips !== null) {
+    const sign = m.resultPips > 0 ? "+" : "";
+    const line = `Result so far: ${sign}${m.resultPips} pips${m.resultR !== null ? ` (${sign}${m.resultR}R)` : ""} from your entry ${m.entryPrice} to ${m.exitPrice}.`;
+    (m.derivedOutcome === "loss" ? weaknesses : strengths).push(line);
+  }
+  if (m.derivedOutcome === "loss" && m.exitNearStop) {
     strengths.push(`Trade management: You exited at ${m.exitPrice}, close to your stop loss at ${m.stopLoss}, so the loss stayed close to plan${m.resultR !== null ? ` (${m.resultR}R)` : ""}.`);
     nextSteps.push("Keep honouring the stop; fix entry location/confirmation next trade rather than widening risk.");
-  } else if (m.outcome === "win" && m.exitNearTarget) {
+  } else if (m.derivedOutcome === "win" && m.exitNearTarget) {
     strengths.push(`Trade management: You exited at ${m.exitPrice}, close to your take profit at ${m.takeProfit}, so the plan was followed through${m.resultR !== null ? ` (${m.resultR}R)` : ""}.`);
-  } else if (m.outcome) {
+  } else if (m.outcome && m.outcome !== "open") {
     const line = `Trade management: This ${m.direction || "trade"} closed as a ${m.outcome}${m.exitPrice ? ` at ${m.exitPrice}` : ""}${m.resultR !== null ? ` (${m.resultR}R)` : ""}; compare the exit with your stop ${m.stopLoss ?? "not provided"} and target ${m.takeProfit ?? "not provided"}.`;
-    (m.outcome === "loss" ? weaknesses : strengths).push(line);
+    (m.derivedOutcome === "loss" ? weaknesses : strengths).push(line);
   } else if (m.exitPrice) {
     strengths.push(`Trade management: Exit recorded at ${m.exitPrice}, so management can be reviewed against your stop and target.`);
   }
@@ -139,6 +154,10 @@ export function structuredTradeFeedback(trade) {
 const contradictsStructured = (text, trade) => {
   const t = cleanText(text).toLowerCase();
   if (!t) return false;
+  const m = structuredTradeMetrics(trade);
+  if (m?.stopOnRiskSide && /stop loss.*wrong side|stop.*wrong side/.test(t)) return true;
+  if (m?.targetOnProfitSide && /take profit.*wrong side|target.*wrong side/.test(t)) return true;
+  if (m && m.derivedOutcome !== "loss" && /loss review|losing trade|this loss|closed as a loss/.test(t)) return true;
   if (trade?.stopLoss && trade?.takeProfit && /no stop loss or take profit|no stop loss marked|no take profit marked|no stop loss$|no take profit$/.test(t)) return true;
   if (trade?.stopLoss && /no stop loss|stop loss.*not (marked|shown|provided)|without a stop|add a stop loss|first add a stop/.test(t)) return true;
   if (trade?.takeProfit && /no take profit|take profit.*not (marked|shown|provided)|without a (take profit|target)|reward is unknown|no target|add a take profit/.test(t)) return true;
@@ -358,7 +377,8 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
   const scores = isObject(finalFeedback.scores) ? finalFeedback.scores : {};
   const overall = Number(scores.overall ?? finalFeedback.overallScore100 ?? finalFeedback.confidence);
   const overallScore100 = Number.isFinite(overall) ? Math.max(0, Math.min(100, Math.round(overall))) : null;
-  const outcome = structuredTrade?.outcome || facts?.trade?.outcome || null;
+  const metrics = structuredTradeMetrics(structuredTrade);
+  const outcome = metrics?.derivedOutcome || structuredTrade?.outcome || facts?.trade?.outcome || "open";
   const weaknesses = Array.isArray(finalFeedback.weaknesses) ? finalFeedback.weaknesses : [];
   const topMistake = deriveTopMistake({
     mistakes: finalFeedback.mistakes || [],
@@ -368,10 +388,15 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
     overallScore: overallScore100,
   });
 
+  const suppliedVerdict = cleanText(finalFeedback.verdictLabel);
   const verdictLabel =
-    cleanText(finalFeedback.verdictLabel) ||
+    (suppliedVerdict && !(outcome !== "loss" && /loss review/i.test(suppliedVerdict)) ? suppliedVerdict : "") ||
     (outcome === "loss" && topMistake
       ? `Loss review: fix ${topMistake.title.toLowerCase()} before the next trade.`
+      : outcome === "win" && topMistake
+        ? `Profit review: keep the process, fix ${topMistake.title.toLowerCase()} before the next trade.`
+        : outcome === "open" && topMistake
+          ? `Open-trade review: fix ${topMistake.title.toLowerCase()} before the next trade.`
       : overallScore100 !== null && overallScore100 < 60
         ? "Avoid forcing a trade here — wait for a clearer entry area."
         : overallScore100 !== null && overallScore100 >= 75
@@ -379,6 +404,15 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
           : "Review complete — one clear fix before the next trade.");
 
   const structured = structuredTradeFeedback(structuredTrade);
+  const componentScores = {
+    setup: Number(scores.setup ?? scores.setupQualityScore ?? finalFeedback.setupQualityScore),
+    entry: Number(scores.entry ?? scores.entryAccuracyScore ?? finalFeedback.entryAccuracyScore),
+    risk: Number(scores.risk ?? scores.riskManagementScore ?? finalFeedback.riskManagementScore),
+  };
+  const scoreBreakdown = Object.fromEntries(Object.entries(componentScores).filter(([,v]) => Number.isFinite(v)).map(([k,v]) => [k, Math.round(v)]));
+  const scoreExplanation = overallScore100 === null ? null : Object.keys(scoreBreakdown).length
+    ? `Score ${overallScore100}/100 from setup ${scoreBreakdown.setup ?? "—"}, entry ${scoreBreakdown.entry ?? "—"} and risk ${scoreBreakdown.risk ?? "—"}. It grades process, not profit.`
+    : `Score ${overallScore100}/100 grades setup, entry and risk process, not whether this trade made money.`;
   const oneNextAction =
     structured.nextSteps[0] ||
     cleanText(finalFeedback.nextSteps?.[0]) ||
@@ -387,7 +421,12 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
 
   return {
     verdictLabel,
+    outcomeStatus: metrics?.outcomeStatus || outcome,
+    resultPips: metrics?.resultPips ?? null,
+    resultR: metrics?.resultR ?? null,
     overallScore100,
+    scoreBreakdown,
+    scoreExplanation,
     oneNextAction,
     chartRead: buildChartRead({ facts, finalFeedback, structuredTrade, chartOverlay }),
     tradeMetrics: structured.metrics,
