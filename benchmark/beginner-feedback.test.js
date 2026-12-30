@@ -241,3 +241,9 @@ test("round4 exact R/pips text and timing summary", async () => {
   const summary = perf.summarizePerformance(collector);
   assert.equal(summary.aiCallCount, 1); assert.equal(summary.aiMs, 12); assert.ok(summary.marketMs >= 5);
 });
+
+test("corrupted exit price is dropped, valid exit kept", () => {
+  assert.equal(parseStructuredTrade({direction:"sell",entryPrice:1.1359,stopLoss:1.1383,exitPrice:-8.87592}).exitPrice, null);
+  assert.equal(parseStructuredTrade({direction:"sell",entryPrice:1.1359,stopLoss:1.1383,exitPrice:0.5}).exitPrice, null);
+  assert.equal(parseStructuredTrade({direction:"sell",entryPrice:1.1359,stopLoss:1.1383,exitPrice:1.12408}).exitPrice, 1.12408);
+});

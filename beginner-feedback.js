@@ -62,12 +62,15 @@ export function parseStructuredTrade(body = {}) {
     takeProfit: parseTradePrice(firstPresent(source, ["takeProfit", "take_profit", "target", "plannedTarget", "planned_target", "tp"])),
     exitPrice: parseTradePrice(firstPresent(source, ["exitPrice", "exit_price", "exit", "closePrice", "close_price", "resultPrice", "result_price", "currentExitPrice", "exitCurrentPrice", "priceNow", "currentPrice"])),
   };
+  // Exit sanity: corrupted fields (negative, or >25% from entry) are dropped, never used for pips/R.
+  if (trade.exitPrice && trade.entryPrice && Math.abs(trade.exitPrice-trade.entryPrice)/trade.entryPrice > 0.25) { trade.invalidExitPrice = trade.exitPrice; trade.exitPrice = null; }
   trade.userPriceText = {
     entryPrice: trade.entryPrice ? cleanText(firstPresent(source, ["entryPrice", "entry_price", "entry", "plannedEntry", "planned_entry"])).replace(/,/g, "") : null,
     stopLoss: trade.stopLoss ? cleanText(firstPresent(source, ["stopLoss", "stop_loss", "stop", "plannedStop", "planned_stop", "sl"])).replace(/,/g, "") : null,
     takeProfit: trade.takeProfit ? cleanText(firstPresent(source, ["takeProfit", "take_profit", "target", "plannedTarget", "planned_target", "tp"])).replace(/,/g, "") : null,
     exitPrice: trade.exitPrice ? cleanText(firstPresent(source, ["exitPrice", "exit_price", "exit", "closePrice", "close_price", "resultPrice", "result_price", "currentExitPrice", "exitCurrentPrice", "priceNow", "currentPrice"])).replace(/,/g, "") : null,
   };
+  if (trade.invalidExitPrice) trade.userPriceText.exitPrice = null;
   trade.hasAny = Object.values(trade).some((value) => value !== null && value !== false && typeof value !== "object");
   return trade;
 }

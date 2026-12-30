@@ -133,7 +133,8 @@ const CLAUDE_MODEL = process.env.CLAUDE_MODEL || "claude-sonnet-5";
 // Optional faster settings for the two slowest steps (the first chart read and the full visual
 // review). Unset, both use CLAUDE_MODEL and the same token budget as before. Test any change on
 // the 16-chart benchmark before using it for customers.
-const CHART_VALIDATION_MODEL = process.env.CHART_VALIDATION_MODEL || CLAUDE_MODEL;
+const CHART_VALIDATION_MODEL = process.env.CHART_VALIDATION_MODEL || "claude-haiku-4-5";
+const CHART_VALIDATION_OPENAI_MODEL = process.env.CHART_VALIDATION_OPENAI_MODEL || "gpt-4.1-mini";
 const VISUAL_REVIEW_MODEL = process.env.VISUAL_REVIEW_MODEL || CLAUDE_MODEL;
 const VISUAL_REVIEW_MAX_TOKENS = Math.max(600, Number(process.env.VISUAL_REVIEW_MAX_TOKENS) || 2000);
 // SKIP_VISUAL_REVIEW=on leaves out the full visual review (the slowest step). The levels, entries and
@@ -1728,41 +1729,6 @@ Important:
 Entry trigger rule:
 Only return visibleTrigger if there is real confirmation such as engulfing, pin bar, hammer, doji rejection, inside bar break, lower high/higher low, breakout/breakdown, retest-and-hold, or clean break-and-hold.
 Bounce, pullback, reaction, retracement, ranging, or consolidation alone is not a trigger.
-
-AREA RANKING RULES:
-- The deterministic OHLC market direction and phase supplied by the backend are immutable. Do not rewrite them.
-- When the review uses End of selected day or Exact historical time, ignore any later candles visible to the right of that cutoff when describing direction, breakout state, entry readiness, strengths, weaknesses, or next action. Those later candles are outside the review.
-- Identify up to 3 active entry areas that agree with the locked directional bias.
-- The timeframe-specific CSA framework levels are authoritative: M1-H1 daily, H4 weekly, D1 monthly, W1 quarterly, MN yearly/multi-year.
-- The timeframe-specific CSA framework levels supplied by the backend are FINAL market-data facts. Do not recalculate, replace, visually estimate, or reinterpret a different high/low for the same period.
-- Completed framework periods come from native higher-timeframe candles (D1 for M1-H1, W1 for H4, MN for D1; monthly candles grouped for W1/MN). Only the current incomplete framework period may be reconstructed from cutoff-safe lower-timeframe candles.
-- Vision may confirm interaction, retest, trigger, markings, and display rounding for the SAME supplied framework level, but must never create a different period high/low or change period identity.
-- A converted resistance may only come from a level originally classified by the CSA period engine as support; a converted support may only come from original resistance. Do not convert demand or supply levels.
-- When a new authoritative period breaks a previous period support/resistance, preserve BOTH facts: classify the new period high/low by the S/R-vs-S/D hierarchy, and carry the broken previous S/R forward in its converted role. Example: if Tuesday breaks Monday support, Tuesday may create a new support/demand classification while Monday support remains potential converted resistance. Never replace that broken Monday support with Monday's older high simply because both are resistance-side references.
-- For entry relevance, a nearer broken previous support/resistance that has converted in the current directional path outranks a farther untouched historical resistance/support when both are otherwise valid.
-- Generic pivots and chart markings may only confirm or refine an authoritative framework level; they must never create or replace the primary area.
-- Validate genuine support/resistance or supply/demand structure before considering distance.
-- Fibonacci retracement is a silent mandatory quality filter only after an authoritative structural area already exists. Only 38.2%, 50%, and 61.8% are used.
-- The deterministic CSA selector controls entry areas. Inventory the next previous S/R levels and the next previous S/D zones, resolve lifecycle roles chronologically, reject failed/choppy/weak structure, then keep only independently valid areas close to 38.2%, 50%, or 61.8% of the relevant completed impulse before sequencing up to Entry 1, Entry 2, and Entry 3.
-- A clean break with continuation may create a potential converted S/R area that can be watched for a future retest. It becomes confirmed converted only after price returns from the opposite side and respects it. Either way, it must still pass the 38.2% / 50% / 61.8% proximity filter before it can become Entry 1 or Entry 2.
-- Use this fixed order every time: (1) inventory and resolve the next previous support/resistance and converted S/R candidates, (2) independently inventory and resolve the next previous supply/demand candidates, (3) calculate hidden Fibonacci 38.2%, 50%, and 61.8% prices from the completed impulse and test every surviving candidate, and only then (4) sequence up to three survivors by the path price will encounter them. Entry 2 and Entry 3 are alternatives after a fresh trigger, never instructions to add to a losing position.
-- Fibonacci must never create an area by itself. An independently valid S/R or supply/demand area becomes a strong entry candidate only when it is close to 38.2% or falls within/close to the 50%-61.8% retracement band. A structurally strong area just beyond the exact 61.8 line may still qualify when it is within the conservative proximity allowance; a clearly deep area remains reference-only.
-- Preserve the true area type: converted resistance/support, resistance/support, or supply/demand.
-- Use the timeframe-framework high or low to identify the correct structural period first.
-- If the uploaded chart clearly shows the matching broker level within a reasonable ATR-scaled tolerance, reconcile the final displayed price to that visible chart level.
-- An exact displayedPrice/platform price label has priority over every approximate visual estimate. Approximate prices may be used only when no exact printed price is readable.
-- The chart price may adjust only the displayed price of the already-selected framework period; it must never cause the engine to switch to a different day/week/month/quarter/year.
-- Period identity is mandatory for reconciliation: a January chart level can only reconcile the January framework record, a June chart level can only reconcile June, and the same rule applies to days, weeks, quarters and years.
-- Pivots, reactions and Fibonacci may confirm the chosen period/level but must never replace it.
-- Keep zones compact and tied to the authoritative framework price; do not merge unrelated levels into a wide band.
-- Reject any secondary sell area below the primary sell area, or any secondary buy area above the primary buy area.
-- First require independent structural validity, then require 38.2% / 50% / 61.8% proximity. Sequence only the surviving strong areas by the order price would reach them.
-- For a bearish plan, a broken support below an older supply zone may become potential converted resistance, but it becomes a strong primary sell area only if it also passes the 38.2% / 50% / 61.8% proximity filter.
-- For a bullish plan, a broken resistance above an older demand zone may become potential converted support, but it becomes a strong primary buy area only if it also passes the 38.2% / 50% / 61.8% proximity filter.
-- Keep a farther supply/demand zone as a secondary area when it remains valid.
-- Do not include an invalidated area as an active entry area.
-- Each area must have a state: active, potential conversion, confirmed conversion, or invalidated.
-- The primary and secondary areas must use visible/approved prices only.
 
 Return exactly this JSON shape:
 {
@@ -5657,11 +5623,11 @@ async function runChartValidationRescue({ imageBase64, mimeType }) {
         "Verify whether this uploaded image is a usable financial trading chart. Return only JSON.",
       imageBase64,
       mimeType,
-      maxTokens: 350,
+      maxTokens: 300,
       openaiModel: "gpt-4.1",
       claudeModel: CLAUDE_MODEL,
       temperature: 0,
-      imageDetail: "high",
+      imageDetail: "auto",
     });
 
     return extractJsonObject(response.text || "") || null;
@@ -5679,7 +5645,7 @@ async function readChartDetectionResponse(options) {
     return value && typeof value === "object" && !Array.isArray(value) &&
       typeof value.isTradingChart === "boolean" ? value : null;
   };
-  let response = await runVisionModel({ ...options, maxTokens: 1800 });
+  let response = await runVisionModel({ ...options, maxTokens: 750 });
   let parsed = decode(response);
   let recovered = false;
   if (!parsed) {
@@ -5687,7 +5653,7 @@ async function readChartDetectionResponse(options) {
     // transport or JSON failure into a judgment about the uploaded image.
     response = await runVisionModel({
       ...options,
-      maxTokens: 2400,
+      maxTokens: 1100,
       userText: options.userText + "\nReturn a complete compact JSON object. Keep notes brief. The previous response was incomplete or malformed.",
     });
     parsed = decode(response);
@@ -5783,11 +5749,11 @@ async function detectChartContextFromImage({ imageBase64, mimeType, submittedIns
       userText: `Inspect this uploaded chart image.\nSelected instrument: ${submittedInstrument || "not provided"}\nSelected timeframe: ${selectedTimeframe || "not provided"}\nSelected chart/trade date: ${selectedDateText || "not provided"}\nAnalysis type: ${analysisType || "post-trade"}\nReturn only JSON.`,
       imageBase64,
       mimeType,
-      openaiModel: "gpt-4.1",
+      openaiModel: CHART_VALIDATION_OPENAI_MODEL,
       claudeModel: CHART_VALIDATION_MODEL,
       label: "chart_validation",
       temperature: 0,
-      imageDetail: "high",
+      imageDetail: "auto",
     });
 
     const { response } = detectionRead;
