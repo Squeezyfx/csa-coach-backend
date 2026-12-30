@@ -8,6 +8,8 @@ const helper = source.slice(source.indexOf("async function readChartDetectionRes
 function setup(responses) {
   const calls = [];
   const context = vm.createContext({
+    CHART_VALIDATION_MAX_TOKENS: 1200,
+    CHART_VALIDATION_RETRY_MAX_TOKENS: 1500,
     extractJsonObject: text => { try { return JSON.parse(text); } catch { return null; } },
     runVisionModel: async options => {
       calls.push(options);
@@ -26,7 +28,9 @@ for (const symbol of ["DOGEUSD", "BTCUSD", "Cocoa", "Platinum", "USA500"]) {
     const result = await run();
     assert.equal(result.parsed.detectedInstrument,symbol);
     assert.equal(calls.length,1);
-    assert.equal(calls[0].maxTokens,1800);
+    // First call must have enough budget for the full schema so it does
+    // not truncate and force a second validation call.
+    assert.equal(calls[0].maxTokens,1200);
   });
 }
 test("truncated JSON recovers once without rejecting a valid chart",async()=>{
@@ -35,6 +39,18 @@ test("truncated JSON recovers once without rejecting a valid chart",async()=>{
   assert.equal(result.recovered,true);
   assert.equal(result.parsed.isTradingChart,true);
   assert.equal(calls.length,2);
+  assert.equal(calls[1].maxTokens,1500);
+});
+test("complete parseable JSON is accepted even if flagged max_tokens",async()=>{
+  const {run,calls}=setup([{text:'{"isTradingChart":true,"detectedInstrument":"EURUSD","timeAxisDates":["2026-01-01"],"priceAxisTicks":[1.14,1.13]}',raw:{stop_reason:"max_tokens"}}]);
+  const result=await run();
+  assert.equal(result.parsed.detectedInstrument,"EURUSD");
+  assert.deepEqual(result.parsed.priceAxisTicks,[1.14,1.13]);
+  assert.equal(calls.length,1);
+});
+test("detection prompt asks for compact JSON without omitting fields",()=>{
+  assert.match(source,/compact on one line/);
+  assert.match(source,/never omit data to save space/);
 });
 test("two malformed responses stop without inventing a valid or invalid verdict",async()=>{
   const {run,calls}=setup([{text:"{"},{text:"not JSON"}]);
