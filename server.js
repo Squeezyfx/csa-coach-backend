@@ -108,6 +108,7 @@ import { parseStructuredTrade, structuredTradeSummary, ensureMistakeHub, buildBe
 import { sanitizeJournalNoteUpdate, plainJournalError } from "./journal-notes.js";
 import { performanceContext, createPerformanceCollector, recordStage, recordAiCall, summarizePerformance } from "./performance-timing.js";
 import crypto from "crypto";
+import { createAiCallGuard, aiCallKey, aiTimeoutMs } from "./ai-call-guard.js";
 import { createClient } from "@supabase/supabase-js";
 
 const app = express();
@@ -201,7 +202,16 @@ function getAnthropicText(message) {
  */
 const modelsWithoutTemperature = new Set();
 
-async function runVisionModel({
+async function runVisionModel(options) {
+  const collector = performanceContext.getStore();
+  if (!collector) return runVisionModelOnce(options);
+  if (!collector.aiGuard) collector.aiGuard = createAiCallGuard();
+  const provider = getActiveAiProvider();
+  const model = provider === "claude" ? (options.claudeModel || CLAUDE_MODEL) : (options.openaiModel || "gpt-4.1");
+  const key = aiCallKey({ ...options, provider, model, label: options.label || "vision" });
+  return collector.aiGuard.run({ key, label: options.label || "vision", fn: () => runVisionModelOnce(options) });
+}
+async function runVisionModelOnce({
   systemPrompt,
   userText,
   imageBase64,
@@ -253,15 +263,15 @@ async function runVisionModel({
     // that once per model and leave it out from then on, instead of failing the call.
     let response;
     if (modelsWithoutTemperature.has(claudeModel)) {
-      response = await anthropic.messages.create(request);
+      response = await anthropic.messages.create(request, { timeout: aiTimeoutMs(label), maxRetries: 0 });
     } else {
       try {
-        response = await anthropic.messages.create({ ...request, temperature });
+        response = await anthropic.messages.create({ ...request, temperature }, { timeout: aiTimeoutMs(label), maxRetries: 0 });
       } catch (error) {
         if (error?.status === 400 && /temperature/i.test(String(error?.message || ""))) {
           modelsWithoutTemperature.add(claudeModel);
           console.warn(`[model] ${claudeModel} does not accept temperature; calling it without.`);
-          response = await anthropic.messages.create(request);
+          response = await anthropic.messages.create(request, { timeout: aiTimeoutMs(label), maxRetries: 0 });
         } else {
           throw error;
         }
@@ -304,7 +314,7 @@ async function runVisionModel({
     ],
     max_output_tokens: maxTokens,
     temperature,
-  });
+  }, { timeout: aiTimeoutMs(label), maxRetries: 0 });
 
   return finishAi({
     provider,
@@ -5628,6 +5638,7 @@ async function runChartValidationRescue({ imageBase64, mimeType }) {
       claudeModel: CLAUDE_MODEL,
       temperature: 0,
       imageDetail: "auto",
+      label: "chart_validation",
     });
 
     return extractJsonObject(response.text || "") || null;
@@ -34132,62 +34143,12 @@ async function runChartReview(req, res) {
         });
 
       if (visualPriceSync.adjusted) {
-        marketReference =
-          visualPriceSync.marketReference;
-        chartCutoff =
-          visualPriceSync.chartCutoff;
-
-        const visualRerunStartedAt =
-          csaNowMs();
-        const priceMapRerunStartedAt =
-          csaNowMs();
-
-        const [
-          refreshedVisualReview,
-          refreshedFrameworkPriceMap,
-        ] = await Promise.all([
-          compareUploadedChartWithCsaFramework({
-            imageBase64,
-            mimeType,
-            marketReference,
-            chartDetection,
-            submittedInstrument,
-            timeframe,
-            analysisType: mode,
-            submittedNotes,
-            analysisFramework:
-              selectedStrategy.analysisFramework,
-            personalStrategySnapshot:
-              selectedStrategy.snapshot,
-          }),
-          extractVisibleFrameworkPriceMap({
-            imageBase64,
-            mimeType,
-            marketReference,
-            timeframe,
-          }),
-        ]);
-
-        visualReview =
-          refreshedVisualReview;
-        dedicatedFrameworkPriceMap =
-          refreshedFrameworkPriceMap;
-
-        csaTimingLog("full_visual_review_resync_rerun", visualRerunStartedAt, {}, performanceStages);
-
-        csaTimingLog(
-          "focused_framework_price_map_resync_rerun",
-          priceMapRerunStartedAt,
-          {
-            matches:
-              Array.isArray(
-                dedicatedFrameworkPriceMap?.matches
-              )
-                ? dedicatedFrameworkPriceMap.matches.length
-                : 0,
-            overlappedWithVisualReview: true,
-          }, performanceStages
-        );
+        marketReference = visualPriceSync.marketReference;
+        chartCutoff = visualPriceSync.chartCutoff;
+        // No full-review/price-map rerun: deterministic reconciliation below
+        // uses the synced market reference. Rerunning both AI calls was a
+        // duplicate ~10s+ and is now capped by ai-call-guard regardless.
+        csaTimingLog("full_visual_review_resync_rerun_skipped", csaNowMs(), { skipped: true }, performanceStages);
       }
     }
 

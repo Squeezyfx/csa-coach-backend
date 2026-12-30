@@ -4,7 +4,7 @@ export const performanceContext = new AsyncLocalStorage();
 let sequence = 0;
 
 export function createPerformanceCollector() {
-  return { id: `perf-${Date.now().toString(36)}-${++sequence}`, startedAt: Date.now(), stages: {}, aiCalls: [] };
+  return { aiGuard: null, id: `perf-${Date.now().toString(36)}-${++sequence}`, startedAt: Date.now(), stages: {}, aiCalls: [] };
 }
 export function elapsedMs(startedAt, now = Date.now()) {
   return Math.max(0, now - Number(startedAt || now));
@@ -29,7 +29,7 @@ export function summarizePerformance(collector, extra = {}) {
   const summary = {
     id: collector?.id || null,
     totalMs: collector ? elapsedMs(collector.startedAt) : 0,
-    aiMs, aiCallCount: aiCalls.length, aiCalls, marketMs, dbMs, stages, ...extra,
+    aiMs, aiCallCount: aiCalls.length, aiCalls, aiGuard: collector?.aiGuard?.stats?.() || null, marketMs, dbMs, stages, ...extra,
   };
   console.log(`CSA PERFORMANCE SUMMARY ${JSON.stringify(summary)}`);
   return summary;
