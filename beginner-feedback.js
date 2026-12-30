@@ -55,13 +55,23 @@ export function parseStructuredTrade(body = {}) {
     if (isObject(nested)) source = { ...nested, ...source };
   }
   const trade = {
-    direction: normalizeTradeDirection(firstPresent(source, ["direction", "tradeDirection", "trade_direction", "side"])),
+    direction: normalizeTradeDirection(firstPresent(source, ["direction", "tradeDirection", "trade_direction", "side", "plannedDirection", "planned_direction", "preTradeDirection", "bias"])),
     outcome: normalizeTradeOutcome(firstPresent(source, ["outcome", "tradeOutcome", "trade_outcome", "result"])),
     entryPrice: parseTradePrice(firstPresent(source, ["entryPrice", "entry_price", "entry", "plannedEntry", "planned_entry"])),
     stopLoss: parseTradePrice(firstPresent(source, ["stopLoss", "stop_loss", "stop", "plannedStop", "planned_stop", "sl"])),
     takeProfit: parseTradePrice(firstPresent(source, ["takeProfit", "take_profit", "target", "plannedTarget", "planned_target", "tp"])),
     exitPrice: parseTradePrice(firstPresent(source, ["exitPrice", "exit_price", "exit", "closePrice", "close_price", "resultPrice", "result_price", "currentExitPrice", "exitCurrentPrice", "priceNow", "currentPrice"])),
   };
+  // Pre-trade clients may send only planned entry/stop/target with no
+  // direction. Infer it from stop/target side; assuming "buy" made a correct
+  // sell stop (above entry) read as "wrong side".
+  if (!trade.direction && trade.entryPrice) {
+    const stopSide = trade.stopLoss && trade.stopLoss !== trade.entryPrice ? (trade.stopLoss > trade.entryPrice ? "sell" : "buy") : null;
+    const targetSide = trade.takeProfit && trade.takeProfit !== trade.entryPrice ? (trade.takeProfit < trade.entryPrice ? "sell" : "buy") : null;
+    if (stopSide && targetSide && stopSide !== targetSide) trade.direction = null;
+    else trade.direction = stopSide || targetSide || null;
+    if (trade.direction) trade.directionInferred = true;
+  }
   // Exit sanity: corrupted fields (negative, or >25% from entry) are dropped, never used for pips/R.
   if (trade.exitPrice && trade.entryPrice && Math.abs(trade.exitPrice-trade.entryPrice)/trade.entryPrice > 0.25) { trade.invalidExitPrice = trade.exitPrice; trade.exitPrice = null; }
   trade.userPriceText = {
@@ -75,16 +85,18 @@ export function parseStructuredTrade(body = {}) {
   return trade;
 }
 
-export function structuredTradeSummary(trade) {
+export function structuredTradeSummary(trade, analysisType = "") {
   if (!trade?.hasAny) return "";
   const parts = [];
+  const planned = cleanText(analysisType).toLowerCase() === "pre-trade";
   if (trade.direction) parts.push(`Direction: ${trade.direction}`);
-  if (trade.outcome) parts.push(`Outcome: ${trade.outcome}`);
+  if (planned) parts.push("Plan check only: this trade has not been entered yet");
+  else if (trade.outcome) parts.push(`Outcome: ${trade.outcome}`);
   if (trade.entryPrice) parts.push(`Entry: ${trade.userPriceText?.entryPrice || trade.entryPrice}`);
   if (trade.stopLoss) parts.push(`Stop loss: ${trade.userPriceText?.stopLoss || trade.stopLoss}`);
   if (trade.takeProfit) parts.push(`Take profit: ${trade.userPriceText?.takeProfit || trade.takeProfit}`);
-  if (trade.exitPrice) parts.push(`Exit: ${trade.userPriceText?.exitPrice || trade.exitPrice}`);
-  return parts.length ? `Trader-provided trade details — ${parts.join("; ")}.` : "";
+  if (!planned && trade.exitPrice) parts.push(`Exit: ${trade.userPriceText?.exitPrice || trade.exitPrice}`);
+  return parts.length ? `Trader-provided ${planned ? "planned trade" : "trade"} details — ${parts.join("; ")}.` : "";
 }
 
 
@@ -93,9 +105,25 @@ export function isStructuredPostTrade(analysisType, trade) {
     Boolean(trade?.direction && trade?.entryPrice && (trade?.stopLoss || trade?.takeProfit || trade?.exitPrice));
 }
 
-export function structuredTradeMetrics(trade, symbol = "") {
+export function isStructuredPlannedTrade(analysisType, trade) {
+  return cleanText(analysisType).toLowerCase() === "pre-trade" &&
+    Boolean(trade?.entryPrice && (trade?.stopLoss || trade?.takeProfit));
+}
+
+// Trader-typed prices are authoritative in both modes, so extra vision
+// readers add latency without changing the plan/trade being judged.
+export function isStructuredFastTrade(analysisType, trade) {
+  return isStructuredPostTrade(analysisType, trade) || isStructuredPlannedTrade(analysisType, trade);
+}
+
+export const isPreTradeMode = (analysisType) => cleanText(analysisType).toLowerCase() === "pre-trade";
+
+export function structuredTradeMetrics(trade, symbol = "", analysisType = "") {
   if (!trade?.hasAny) return null;
-  const { direction, outcome, entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit } = trade;
+  const planned = isPreTradeMode(analysisType);
+  const { direction, outcome, entryPrice: entry, stopLoss: stop, takeProfit: target } = trade;
+  // A plan has no exit/result yet, even if a stale/current price was sent.
+  const exit = planned ? null : trade.exitPrice;
   const isSell = direction === "sell";
   const stopOnRiskSide = entry && stop ? (isSell ? stop > entry : stop < entry) : null;
   const targetOnProfitSide = entry && target ? (isSell ? target < entry : target > entry) : null;
@@ -116,24 +144,25 @@ export function structuredTradeMetrics(trade, symbol = "") {
   // Exact entry/exit prices are the source of truth: a stale or mistaken
   // outcome selector (or the words "stop loss" in notes) must never turn a
   // profitable exit into a loss, or vice versa.
-  const derivedOutcome = resultDistance !== null
+  const derivedOutcome = planned ? "planned" : resultDistance !== null
     ? Math.abs(resultDistance) <= Math.max(entry * 0.0002, riskDistance ? riskDistance * 0.05 : 0) ? "breakeven"
       : resultDistance > 0 ? "win" : "loss"
     : outcome && outcome !== "open" ? outcome : "open";
-  const outcomeStatus = derivedOutcome === "win" ? "profit" : derivedOutcome;
+  const outcomeStatus = planned ? "plan_check" : derivedOutcome === "win" ? "profit" : derivedOutcome;
   return {
-    direction, outcome, entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit,
+    direction, outcome: planned ? null : outcome, planned, analysisType: planned ? "pre-trade" : cleanText(analysisType) || null,
+    entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit,
     stopOnRiskSide, targetOnProfitSide, riskDistance, rewardDistance, rewardToRisk,
     exitNearStop, exitNearTarget, exitNearEntry, resultR, resultPips, resultDistance, derivedOutcome, outcomeStatus,
     userPrices: { entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit },
-    userPriceText: trade.userPriceText || { entryPrice: entry ? String(entry) : null, stopLoss: stop ? String(stop) : null, takeProfit: target ? String(target) : null, exitPrice: exit ? String(exit) : null },
+    userPriceText: trade.userPriceText ? { ...trade.userPriceText, exitPrice: planned ? null : trade.userPriceText.exitPrice } : { entryPrice: entry ? String(entry) : null, stopLoss: stop ? String(stop) : null, takeProfit: target ? String(target) : null, exitPrice: exit ? String(exit) : null },
     resultPrice: exit,
     resultPriceSource: exit ? "user_exit" : null,
   };
 }
 
-export function structuredTradeFeedback(trade, symbol = "") {
-  const m = structuredTradeMetrics(trade, symbol);
+export function structuredTradeFeedback(trade, symbol = "", analysisType = "") {
+  const m = structuredTradeMetrics(trade, symbol, analysisType);
   if (!m) return { strengths: [], weaknesses: [], nextSteps: [], metrics: null };
   const strengths = [];
   const weaknesses = [];
@@ -176,13 +205,26 @@ export function structuredTradeFeedback(trade, symbol = "") {
   } else if (m.exitPrice) {
     strengths.push(`Trade management: Exit recorded at ${px("exitPrice", m.exitPrice)}, so management can be reviewed against your stop and target.`);
   }
+  if (m.planned) {
+    const planify = (line) => line
+      .replace(/^Exit: You provided a stop loss/, "Plan: Your planned stop loss")
+      .replace(/^Exit: You provided a take profit/, "Plan: Your planned take profit")
+      .replace(/^Exit: No take profit was provided/, "Plan: No take profit was planned")
+      .replace(/^Exit: No stop loss was provided/, "Plan: No stop loss was planned")
+      .replace(/^Exit: Stop loss/, "Plan: Planned stop loss")
+      .replace(/^Exit: Take profit/, "Plan: Planned take profit")
+      .replace(/so downside was defined/, "so planned downside is defined")
+      .replace(/so the target was defined/, "so the planned target is defined")
+      .replace(/so planned reward was/, "so planned reward is");
+    return { strengths: strengths.map(planify), weaknesses: weaknesses.map(planify), nextSteps, metrics: m };
+  }
   return { strengths, weaknesses, nextSteps, metrics: m };
 }
 
-const contradictsStructured = (text, trade) => {
+const contradictsStructured = (text, trade, analysisType = "") => {
   const t = cleanText(text).toLowerCase();
   if (!t) return false;
-  const m = structuredTradeMetrics(trade);
+  const m = structuredTradeMetrics(trade, "", analysisType);
   if (m?.stopOnRiskSide && /stop loss.*wrong side|stop.*wrong side/.test(t)) return true;
   if (m?.targetOnProfitSide && /take profit.*wrong side|target.*wrong side/.test(t)) return true;
   if (m && m.derivedOutcome !== "loss" && /loss review|losing trade|this loss|closed as a loss/.test(t)) return true;
@@ -191,14 +233,17 @@ const contradictsStructured = (text, trade) => {
   if (trade?.takeProfit && /no take profit|take profit.*not (marked|shown|provided)|without a (take profit|target)|reward is unknown|no target|add a take profit/.test(t)) return true;
   if ((trade?.stopLoss || trade?.takeProfit) && /risk can't be checked yet:.*no stop loss or take profit|there is no stop loss or take profit to measure/.test(t)) return true;
   if ((trade?.outcome || trade?.exitPrice) && /trade management not shown|nothing on the chart shows how you managed|no trade is shown, so trade management/.test(t)) return true;
+  // Plan check: never an open/entered trade, never in profit/against you.
+  if (isPreTradeMode(analysisType) && /trade outcome:\s*(open|win|loss|profit|breakeven)|outcome:\s*(open|win|loss|profit|breakeven)|\bin profit\b|\bagainst you\b|open-trade review|loss review|profit review|entered at|exit recorded|closed as/.test(t)) return true;
   return false;
 };
 
-const sanitizeText = (text, trade, feedback) => {
+const sanitizeText = (text, trade, feedback, analysisType = "") => {
   let out = String(text ?? "");
   if (!trade?.hasAny) return out;
   out = out.split("\n").map((line) => {
-    if (!contradictsStructured(line, trade)) return line;
+    if (!contradictsStructured(line, trade, analysisType)) return line;
+    if (isPreTradeMode(analysisType) && /trade outcome:|outcome:|in profit|against you|entered at/i.test(line) && !/wrong side/i.test(line)) return line; // exactify rewrites to plan-check wording
     if (/no stop loss marked/i.test(line) && trade.stopLoss) return line.replace(/.*no stop loss marked\.?/i, `- Stop loss you provided: ${trade.userPriceText?.stopLoss || trade.stopLoss}.`);
     if (/no take profit marked/i.test(line) && trade.takeProfit) return line.replace(/.*no take profit marked\.?/i, `- Take profit you provided: ${trade.userPriceText?.takeProfit || trade.takeProfit}.`);
     if (/add a stop loss/i.test(line) && trade.stopLoss) return line.replace(/add a stop loss[^.]*\.?/i, `Keep your stop loss at ${trade.userPriceText?.stopLoss || trade.stopLoss} unless the level proves it wrong.`);
@@ -212,11 +257,12 @@ const sanitizeText = (text, trade, feedback) => {
  * Safety net: trader-typed structured levels must never be contradicted by
  * chart-marking language elsewhere in the feedback.
  */
-export function reconcileStructuredTradeFeedback(feedback = {}, trade = null, symbol = "") {
+export function reconcileStructuredTradeFeedback(feedback = {}, trade = null, symbol = "", analysisType = "") {
   if (!trade?.hasAny || !isObject(feedback)) return feedback;
-  const structured = structuredTradeFeedback(trade, symbol);
+  const planned = isPreTradeMode(analysisType);
+  const structured = structuredTradeFeedback(trade, symbol, analysisType);
   const cleanList = (items, additions) => {
-    const kept = (Array.isArray(items) ? items : []).map((item) => typeof item === "string" ? exactify(item) : item).filter((item) => !contradictsStructured(typeof item === "string" ? item : item?.title || item?.text || item?.summary, trade));
+    const kept = (Array.isArray(items) ? items : []).map((item) => typeof item === "string" ? exactify(item) : item).filter((item) => !contradictsStructured(typeof item === "string" ? item : item?.title || item?.text || item?.summary, trade, analysisType));
     for (const addition of additions) if (!kept.some((item) => cleanText(item).toLowerCase() === addition.toLowerCase())) kept.push(addition);
     return kept;
   };
@@ -282,7 +328,21 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null, sy
           : line
       ).join("\n");
     }
-    text = text.replace(/\brisk\s+risk\b/gi, "risk");
+    if (planned) {
+      text = text
+        .replace(/\bTrade outcome:\s*(?:open(?: or unknown|_or_unknown)?|win|loss|profit|breakeven|plan_check)\b[^.\n]*/gi, "Plan check: not entered yet")
+        .replace(/\bOutcome:\s*(?:open(?: or unknown|_or_unknown)?|win|loss|profit|breakeven|plan_check)\b[^.\n]*/gi, "Plan check: not entered yet")
+        .replace(/\b(?:open-trade|loss|profit) review\b/gi, "Plan check")
+        .replace(/\bentered at\b/gi, "planned entry at")
+        .replace(/(?<!not )\bentered\b/gi, "planned")
+        .replace(/\bIn profit by\s*[+-]?\d+(?:\.\d+)?\s*pips(?:\s*\([+-]?\d+(?:\.\d+)?R\))?/gi, "Planned reward is measured from your planned entry to your planned target")
+        .replace(/\bAgainst you by\s*[+-]?\d+(?:\.\d+)?\s*pips(?:\s*\([+-]?\d+(?:\.\d+)?R\))?/gi, "Planned risk is measured from your planned entry to your planned stop")
+        .replace(/\bin profit\b/gi, "towards your planned target")
+        .replace(/\bagainst you\b/gi, "towards your planned stop")
+        .replace(/\bYOUR TRADE SO FAR:/g, "YOUR PLANNED TRADE:")
+        .replace(/\bexit recorded\b/gi, "planned exit");
+    }
+    text = text.replace(/\brisk\s+risk\b/gi, "risk").replace(/\byour risk your risk\b/gi, "your risk");
     return text;
   };
   const exactifyDeep = (value, key = "") => {
@@ -295,29 +355,40 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null, sy
   out.strengths = cleanList(feedback.strengths, structured.strengths);
   out.weaknesses = cleanList(feedback.weaknesses, structured.weaknesses);
   out.nextSteps = cleanList(feedback.nextSteps, structured.nextSteps);
-  if (Array.isArray(feedback.tradeMistakes)) {
-    out.tradeMistakes = feedback.tradeMistakes.filter((item) => !contradictsStructured(item?.title || item, trade));
-  }
-  if (Array.isArray(feedback.mistakes)) {
-    out.mistakes = feedback.mistakes.filter((item) => !contradictsStructured(item?.title || item, trade));
-  }
+  const canonicalMistakes = (items) => {
+    const mapped = (Array.isArray(items) ? items : [])
+      .filter((item) => !contradictsStructured(item?.title || item, trade, analysisType))
+      .map((item) => isObject(item) ? { ...item, title: canonicalMistakeTitle(item.title || item.name || "") } : canonicalMistakeTitle(item))
+      .filter((item) => (typeof item === "string" ? item : item.title));
+    const deduped = [...new Map(mapped.map((item) => [(typeof item === "string" ? item : item.title).toLowerCase(), item])).values()];
+    const top = deriveTopMistake({ mistakes: deduped, structuredTrade: trade });
+    if (top && (top.title === "No stop loss" || top.title === "No take profit") && !deduped.some((item) => (typeof item === "string" ? item : item.title) === top.title)) {
+      deduped.unshift(isObject(deduped[0]) || !deduped.length ? { title: top.title, severity: top.severity } : top.title);
+    } else if (top && deduped.length) {
+      const idx = deduped.findIndex((item) => (typeof item === "string" ? item : item.title) === top.title);
+      if (idx > 0) deduped.unshift(deduped.splice(idx, 1)[0]);
+    }
+    return deduped;
+  };
+  if (Array.isArray(feedback.tradeMistakes)) out.tradeMistakes = canonicalMistakes(feedback.tradeMistakes);
+  if (Array.isArray(feedback.mistakes)) out.mistakes = canonicalMistakes(feedback.mistakes);
   for (const key of ["analysis", "summary", "nextAction", "riskComment", "todaysLesson"]) {
-    if (typeof feedback[key] === "string") out[key] = exactify(sanitizeText(feedback[key], trade, structured));
+    if (typeof feedback[key] === "string") out[key] = exactify(sanitizeText(feedback[key], trade, structured, analysisType));
   }
-  if (Array.isArray(feedback.coachAdvice)) out.coachAdvice = feedback.coachAdvice.map((item) => exactify(sanitizeText(item, trade, structured)));
-  if (Array.isArray(feedback.tradeSnapshot)) out.tradeSnapshot = feedback.tradeSnapshot.map((item) => exactify(sanitizeText(item, trade, structured)));
+  if (Array.isArray(feedback.coachAdvice)) out.coachAdvice = feedback.coachAdvice.map((item) => exactify(sanitizeText(item, trade, structured, analysisType)));
+  if (Array.isArray(feedback.tradeSnapshot)) out.tradeSnapshot = feedback.tradeSnapshot.map((item) => exactify(sanitizeText(item, trade, structured, analysisType)));
   if (feedback.chartGeometry?.trade) {
     out.chartGeometry = { ...feedback.chartGeometry, trade: { ...feedback.chartGeometry.trade,
       entry: trade.entryPrice ?? feedback.chartGeometry.trade.entry,
       stop: trade.stopLoss ?? feedback.chartGeometry.trade.stop,
       targets: trade.takeProfit ? [trade.takeProfit] : feedback.chartGeometry.trade.targets,
-      exit: trade.exitPrice ?? feedback.chartGeometry.trade.exit,
+      exit: planned ? null : trade.exitPrice ?? feedback.chartGeometry.trade.exit,
       userPrices: structured.metrics?.userPrices || null,
       userPriceText: structured.metrics?.userPriceText || null,
       coachPrices: null, // snapped chart-read prices are internal only; never a display source
     }};
   }
-  if (isObject(feedback.riskManagement) && typeof feedback.riskManagement.summary === "string" && contradictsStructured(feedback.riskManagement.summary, trade)) {
+  if (isObject(feedback.riskManagement) && typeof feedback.riskManagement.summary === "string" && contradictsStructured(feedback.riskManagement.summary, trade, analysisType)) {
     out.riskManagement = { ...feedback.riskManagement, summary: structured.strengths[0] || structured.weaknesses[0] || feedback.riskManagement.summary };
   }
   const deep = exactifyDeep(out);
@@ -328,9 +399,9 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null, sy
   return deep;
 }
 
-export function exactifyStructuredFeedbackDeep(value, trade = null, symbol = "") {
+export function exactifyStructuredFeedbackDeep(value, trade = null, symbol = "", analysisType = "") {
   if (!trade?.hasAny) return value;
-  return reconcileStructuredTradeFeedback(isObject(value) ? value : { value }, trade, symbol);
+  return reconcileStructuredTradeFeedback(isObject(value) ? value : { value }, trade, symbol, analysisType);
 }
 
 const NO_MISTAKE_TITLES = new Set([
@@ -358,14 +429,40 @@ function weaknessTitle(weakness) {
   return title.charAt(0).toUpperCase() + title.slice(1);
 }
 
-export function deriveTopMistake({ mistakes = [], tradeMistakes = [], weaknesses = [], outcome = null, overallScore = null } = {}) {
-  const fromMistakes = [...(Array.isArray(tradeMistakes) ? tradeMistakes : []), ...(Array.isArray(mistakes) ? mistakes : [])]
-    .map((item) => ({ title: mistakeTitle(item), severity: cleanText(item?.severity || item?.tag || "REVIEW").toUpperCase() || "REVIEW" }))
-    .find((item) => item.title && !isNoMistakeTitle(item.title));
-  if (fromMistakes) return fromMistakes;
+// One name for the same mistake in pre-trade, post-trade and the journal,
+// so the main mistake and pill counts do not drift between runs.
+export function canonicalMistakeTitle(title) {
+  const t = cleanText(title);
+  const low = t.toLowerCase();
+  if (!t) return "";
+  if (/no take profit|no target|reward (is )?unknown|target not (planned|provided|marked)/.test(low)) return "No take profit";
+  if (/no stop loss|no stop\b|stop not (planned|provided|marked)/.test(low)) return "No stop loss";
+  if (/risk per trade (is )?unknown|risk can'?t be checked|risk unknown|account balance|lot size/.test(low) && /risk/.test(low)) return "Risk per trade unknown";
+  if (/no trigger|no confirmation|not confirmed|entered too early|early entry|entry before|before price reached|no clear trigger/.test(low)) return "Entry not confirmed yet";
+  if (/against the trend|against trend/.test(low)) return "Against the trend";
+  if (/stop.*(too tight|inside|too close)|tight stop/.test(low)) return "Stop inside a key level";
+  if (/target (past|beyond|too far)|take profit.*beyond/.test(low)) return "Target past a key level";
+  if (/chasing|fomo/.test(low)) return "Chasing price";
+  if (/late entry|entered late/.test(low)) return "Late entry";
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
 
-  const fromWeakness = (Array.isArray(weaknesses) ? weaknesses : []).map(weaknessTitle).find(Boolean);
-  if (fromWeakness) return { title: fromWeakness, severity: "REVIEW" };
+export function deriveTopMistake({ mistakes = [], tradeMistakes = [], weaknesses = [], outcome = null, overallScore = null, structuredTrade = null } = {}) {
+  // Missing stop/target is deterministic from typed prices and must be the
+  // same main mistake pre- and post-trade, not whichever AI label came first.
+  if (structuredTrade?.entryPrice && structuredTrade?.takeProfit && !structuredTrade?.stopLoss) return { title: "No stop loss", severity: "REVIEW" };
+  if (structuredTrade?.entryPrice && structuredTrade?.stopLoss && !structuredTrade?.takeProfit) return { title: "No take profit", severity: "REVIEW" };
+
+  const fromMistakes = [...(Array.isArray(tradeMistakes) ? tradeMistakes : []), ...(Array.isArray(mistakes) ? mistakes : [])]
+    .map((item) => ({ title: canonicalMistakeTitle(mistakeTitle(item)), severity: cleanText(item?.severity || item?.tag || "REVIEW").toUpperCase() || "REVIEW" }))
+    .filter((item) => item.title && !isNoMistakeTitle(item.title) && item.title !== "Risk per trade unknown");
+  if (fromMistakes.length) return fromMistakes[0];
+
+  const weaknessTitles = (Array.isArray(weaknesses) ? weaknesses : [])
+    .map((w) => { const raw = typeof w === "string" ? w : w?.title || w?.text || ""; const canon = canonicalMistakeTitle(raw); return canon && canon !== cleanText(raw) ? canon : weaknessTitle(w); })
+    .filter((title) => title && title !== "Risk per trade unknown");
+  const fromWeakness = weaknessTitles.find((title) => !/^(exit|risk|entry area|trade management)$/i.test(title)) || weaknessTitles[0];
+  if (fromWeakness) return { title: fromWeakness.length <= 60 ? fromWeakness : weaknessTitle(fromWeakness), severity: "REVIEW" };
 
   if (outcome === "loss") return { title: "Losing trade needs a clearer entry plan", severity: "REVIEW" };
   if (Number.isFinite(Number(overallScore)) && Number(overallScore) < 70) {
@@ -382,7 +479,7 @@ export function deriveTopMistake({ mistakes = [], tradeMistakes = [], weaknesses
 export function ensureMistakeHub(items = [], context = {}) {
   const list = (Array.isArray(items) ? items : [])
     .map((item) => ({
-      title: mistakeTitle(item),
+      title: canonicalMistakeTitle(mistakeTitle(item)),
       severity: cleanText(item?.severity || item?.tag || "REVIEW").toUpperCase() || "REVIEW",
       tag: cleanText(item?.severity || item?.tag || "REVIEW").toUpperCase() || "REVIEW",
       label: cleanText(item?.severity || item?.tag || "REVIEW").toUpperCase() || "REVIEW",
@@ -392,7 +489,15 @@ export function ensureMistakeHub(items = [], context = {}) {
     }))
     .filter((item) => item.title);
   const real = list.filter((item) => !isNoMistakeTitle(item.title));
-  if (real.length) return real.slice(0, 5);
+  const structuredTop = (context.structuredTrade?.entryPrice && (!context.structuredTrade?.stopLoss || !context.structuredTrade?.takeProfit))
+    ? deriveTopMistake(context) : null;
+  if (real.length) {
+    const deduped = [...new Map(real.map((item) => [item.title.toLowerCase(), item])).values()];
+    if (structuredTop && !deduped.some((item) => item.title === structuredTop.title)) {
+      return [{ ...structuredTop, tag: structuredTop.severity, label: structuredTop.severity, detail: "", correction: "", summary: "" }, ...deduped].slice(0, 5);
+    }
+    return deduped.slice(0, 5);
+  }
 
   const score = Number(context.overallScore);
   const needsMistake =
@@ -494,13 +599,15 @@ export function buildChartRead({ facts = {}, finalFeedback = {}, structuredTrade
   };
 }
 
-export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = {}, structuredTrade = null, chartOverlay = null, symbol = "" } = {}) {
-  const finalFeedback = reconcileStructuredTradeFeedback(rawFeedback, structuredTrade, symbol || facts?.instrument || facts?.symbol || "");
+export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = {}, structuredTrade = null, chartOverlay = null, symbol = "", analysisType = "" } = {}) {
+  const mode = analysisType || facts?.analysisType || "";
+  const planned = isPreTradeMode(mode);
+  const finalFeedback = reconcileStructuredTradeFeedback(rawFeedback, structuredTrade, symbol || facts?.instrument || facts?.symbol || "", mode);
   const scores = isObject(finalFeedback.scores) ? finalFeedback.scores : {};
   const overall = Number(scores.overall ?? finalFeedback.overallScore100 ?? finalFeedback.confidence);
   const overallScore100 = Number.isFinite(overall) ? Math.max(0, Math.min(100, Math.round(overall))) : null;
-  const metrics = structuredTradeMetrics(structuredTrade, symbol || facts?.instrument || facts?.symbol || "");
-  const outcome = metrics?.derivedOutcome || structuredTrade?.outcome || facts?.trade?.outcome || "open";
+  const metrics = structuredTradeMetrics(structuredTrade, symbol || facts?.instrument || facts?.symbol || "", mode);
+  const outcome = planned ? "planned" : metrics?.derivedOutcome || structuredTrade?.outcome || facts?.trade?.outcome || "open";
   const weaknesses = Array.isArray(finalFeedback.weaknesses) ? finalFeedback.weaknesses : [];
   const topMistake = deriveTopMistake({
     mistakes: finalFeedback.mistakes || [],
@@ -508,11 +615,13 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
     weaknesses,
     outcome,
     overallScore: overallScore100,
+    structuredTrade,
   });
 
   const suppliedVerdict = cleanText(finalFeedback.verdictLabel);
-  const verdictLabel =
-    (suppliedVerdict && !(outcome !== "loss" && /loss review/i.test(suppliedVerdict)) ? suppliedVerdict : "") ||
+  const verdictLabel = planned
+    ? (topMistake ? `Plan check: fix ${topMistake.title.toLowerCase()} before entering.` : "Plan check: wait for confirmation at the level before entering.")
+    : (suppliedVerdict && !(outcome !== "loss" && /loss review/i.test(suppliedVerdict)) ? suppliedVerdict : "") ||
     (outcome === "loss" && topMistake
       ? `Loss review: fix ${topMistake.title.toLowerCase()} before the next trade.`
       : outcome === "win" && topMistake
@@ -525,7 +634,7 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
           ? "Setup looks structured — still wait for confirmation at the level."
           : "Review complete — one clear fix before the next trade.");
 
-  const structured = structuredTradeFeedback(structuredTrade, symbol || facts?.instrument || facts?.symbol || "");
+  const structured = structuredTradeFeedback(structuredTrade, symbol || facts?.instrument || facts?.symbol || "", mode);
   const componentScores = {
     setup: Number(scores.setup ?? scores.setupQualityScore ?? finalFeedback.setupQualityScore),
     entry: Number(scores.entry ?? scores.entryAccuracyScore ?? finalFeedback.entryAccuracyScore),
@@ -543,7 +652,9 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
 
   return {
     verdictLabel,
-    outcomeStatus: metrics?.outcomeStatus || outcome,
+    analysisType: planned ? "pre-trade" : cleanText(mode) || null,
+    planned,
+    outcomeStatus: planned ? "plan_check" : metrics?.outcomeStatus || outcome,
     resultPips: metrics?.resultPips ?? null,
     resultR: metrics?.resultR ?? null,
     overallScore100,
@@ -616,20 +727,34 @@ function reviewMistakeTitles(review) {
     raw?.dashboard?.beginnerSummary?.topMistake,
     raw?.beginnerSummary?.topMistake,
     review?.beginnerSummary?.topMistake,
+    review?.topMistake,
     ...(Array.isArray(raw?.dashboard?.mistakes) ? raw.dashboard.mistakes : []),
+    ...(Array.isArray(raw?.dashboard?.mistakeHub) ? raw.dashboard.mistakeHub : []),
     ...(Array.isArray(raw?.mistakes) ? raw.mistakes : []),
     ...(Array.isArray(review?.mistakes) ? review.mistakes : []),
     ...(Array.isArray(review?.tradeMistakes) ? review.tradeMistakes : []),
   ];
   const titles = [];
-  for (const candidate of candidates) {
-    const title = mistakeTitle(candidate);
-    if (title && !isNoMistakeTitle(title) && !titles.some((item) => item.toLowerCase() === title.toLowerCase())) {
-      titles.push(title);
+  const push = (title) => {
+    const canon = canonicalMistakeTitle(title);
+    if (canon && !isNoMistakeTitle(canon) && !titles.some((item) => item.toLowerCase() === canon.toLowerCase())) titles.push(canon);
+  };
+  for (const candidate of candidates) push(mistakeTitle(candidate));
+  // Secondary mistakes live in weaknesses; counting only the top mistake
+  // made pills reset to x1 (e.g. "Risk per trade unknown" every review).
+  const weaknessLists = [
+    raw?.dashboard?.weaknesses, raw?.weaknesses, review?.weaknesses,
+    raw?.dashboard?.beginnerSummary?.structuredFeedback?.weaknesses,
+    raw?.beginnerSummary?.structuredFeedback?.weaknesses,
+  ];
+  for (const list of weaknessLists) {
+    for (const weakness of Array.isArray(list) ? list : []) {
+      const rawText = typeof weakness === "string" ? weakness : weakness?.title || weakness?.text || "";
+      const canon = canonicalMistakeTitle(rawText);
+      // Only recognised patterns from free text; generic pillar heads are noise.
+      if (canon && canon !== cleanText(rawText)) push(canon);
     }
   }
-  // Older Starter rows may only carry weaknesses; use the first weakness head
-  // so a repeated pattern can still be named honestly.
   if (!titles.length) {
     const weaknesses = raw?.dashboard?.weaknesses || review?.weaknesses || [];
     const title = (Array.isArray(weaknesses) ? weaknesses : []).map(weaknessTitle).find(Boolean);
@@ -644,8 +769,9 @@ function reviewMistakeTitles(review) {
  */
 const MISTAKE_PILLS = [
   [/chasing|chase price|fomo/i, "chasing_price", "Chasing price"],
-  [/stop.*tight|tight stop|stop inside|stop too close/i, "stop_too_tight", "Stop too tight"],
-  [/no confirmation|no trigger|entered too early|early entry/i, "no_confirmation", "No confirmation"],
+  [/stop.*tight|tight stop|stop inside|stop too close/i, "stop_inside_key_level", "Stop inside a key level"],
+  [/no confirmation|no trigger|entered too early|early entry|entry not confirmed/i, "entry_not_confirmed", "Entry not confirmed yet"],
+  [/risk per trade unknown|risk unknown/i, "risk_per_trade_unknown", "Risk per trade unknown"],
   [/over.?risk|risk.*too (big|high)|position.*too big/i, "over_risking", "Over-risking"],
   [/trading news|news trade/i, "trading_news", "Trading news"],
   [/late entry|entered late|entry.*late/i, "late_entry", "Late entry"],
@@ -655,7 +781,7 @@ const MISTAKE_PILLS = [
   [/target past|target.*beyond/i, "target_too_far", "Target too far"],
 ];
 export function mistakePillForTitle(title) {
-  const clean = cleanText(title);
+  const clean = canonicalMistakeTitle(title);
   const found = MISTAKE_PILLS.find(([regex]) => regex.test(clean));
   if (found) return { id: found[1], label: found[2] };
   return { id: clean.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "review", label: clean };

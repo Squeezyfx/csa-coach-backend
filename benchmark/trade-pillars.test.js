@@ -803,7 +803,7 @@ test("a planned sell with a sound entry, stop and target is praised and summaris
     "Planned sell at 1.13100.",
     "Stop loss at 1.13400, 30 pips from your entry.",
     "Take profit at 1.12400, 70 pips from your entry (2.3 times your risk).",
-    "Price is now 1.12850, 25 pips below your entry.",
+    "Price is now 1.12850, 25 pips below your planned entry.",
   ]);
   assert.deepEqual(result.mistakes, []);
 });

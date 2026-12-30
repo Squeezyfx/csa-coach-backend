@@ -273,3 +273,71 @@ test("structured post-trade policy, outcome label, risk duplication and stop ann
   const eur = parseStructuredTrade({direction:"sell",outcome:"open_unknown",entryPrice:"1.1359",stopLoss:"1.1383",exitPrice:"1.12408"});
   assert.equal(structuredTradeMetrics(eur,"EURUSD").outcomeStatus, "profit");
 });
+
+test("pre-trade is a plan check: direction inferred, sell stop correct, no outcome/result", async () => {
+  const { isStructuredPlannedTrade, isStructuredFastTrade, structuredTradeMetrics, reconcileStructuredTradeFeedback } = await import("../beginner-feedback.js");
+  // No direction sent, only planned prices (GBPUSD/EURUSD pre-trade shape).
+  const eur = parseStructuredTrade({ plannedEntry: "1.1359", plannedStop: "1.1383" });
+  assert.equal(eur.direction, "sell");
+  assert.equal(isStructuredPlannedTrade("pre-trade", eur), true);
+  assert.equal(isStructuredFastTrade("pre-trade", eur), true);
+  assert.equal(isStructuredFastTrade("post-trade", eur), true);
+  const m = structuredTradeMetrics(eur, "EURUSD", "pre-trade");
+  assert.equal(m.stopOnRiskSide, true);
+  assert.equal(m.outcomeStatus, "plan_check");
+  assert.equal(m.resultPips, null);
+  const summary = buildBeginnerSummary({
+    finalFeedback: { scores: { overall: 74 }, verdictLabel: "Open-trade review: in profit", weaknesses: ["Exit: Stop loss at 1.1383 is on the wrong side of your sell entry at 1.1359", "No take profit"], tradeMistakes: [{ title: "Entry area not confirmed yet" }] },
+    facts: { analysisType: "pre-trade", instrument: "EURUSD", currentPrice: 1.13354 },
+    structuredTrade: eur, analysisType: "pre-trade",
+  });
+  assert.match(summary.verdictLabel, /^Plan check: fix no take profit/);
+  assert.equal(summary.outcomeStatus, "plan_check");
+  assert.equal(summary.resultPips, null);
+  assert.equal(summary.topMistake.title, "No take profit");
+  const rec = reconcileStructuredTradeFeedback({
+    analysis: "- Trade outcome: open.\n- In profit by 24 pips (0.8R).\n- Sell entered at 1.1359.",
+    weaknesses: ["Stop loss is on the wrong side of your entry", "Against you by 10 pips"],
+    tradeMistakes: [{ title: "No trigger candle" }, { title: "Entry area not confirmed yet" }],
+  }, eur, "EURUSD", "pre-trade");
+  assert.doesNotMatch(JSON.stringify(rec), /wrong side|Trade outcome: open|In profit by|Against you by|entered at/);
+  assert.match(rec.analysis, /Plan check: not entered yet/);
+  assert.equal(rec.tradeMistakes[0].title, "No take profit");
+});
+
+test("main mistake consistent pre/post and pill counts accumulate", async () => {
+  const { canonicalMistakeTitle } = await import("../beginner-feedback.js");
+  assert.equal(canonicalMistakeTitle("No trigger candle"), "Entry not confirmed yet");
+  assert.equal(canonicalMistakeTitle("Entry area not confirmed yet"), "Entry not confirmed yet");
+  const aud = parseStructuredTrade({ direction: "sell", entryPrice: "111.62", stopLoss: "111.73", takeProfit: "110.92", exitPrice: "111.19" });
+  const pre = buildBeginnerSummary({ finalFeedback: { scores: { overall: 78 }, tradeMistakes: [{ title: "No trigger candle" }] }, facts: { analysisType: "pre-trade", instrument: "AUDJPY" }, structuredTrade: aud, analysisType: "pre-trade" });
+  const post = buildBeginnerSummary({ finalFeedback: { scores: { overall: 76 }, tradeMistakes: [{ title: "Entry area not confirmed yet" }] }, facts: { instrument: "AUDJPY" }, structuredTrade: aud });
+  assert.equal(pre.topMistake.title, post.topMistake.title);
+  const pills = aggregateRepeatedMistakes([
+    { raw_ai_response: { dashboard: { mistakes: [{ title: "No take profit" }], weaknesses: ["Risk: Risk per trade unknown.", "Exit: No take profit marked."] } } },
+    { raw_ai_response: { beginnerSummary: { topMistake: { title: "Entry not confirmed yet" } }, dashboard: { weaknesses: ["Risk per trade is unknown.", "No trigger candle at entry."] } } },
+    { raw_ai_response: { dashboard: { mistakes: [{ title: "Risk per trade unknown" }], weaknesses: ["Risk: Risk can't be checked yet: no account balance or lot size was entered"] } } },
+  ]);
+  const risk = pills.repeatedMistakePills.find((pill) => pill.label === "Risk per trade unknown");
+  assert.equal(risk.count, 3);
+  assert.equal(risk.displayText, "Risk per trade unknown ×3");
+});
+
+test("structured planned trade uses planned pillars, not placed-order management", async () => {
+  const { assessTradePillars, compilePillarItems } = await import("../trade-pillars.js");
+  const trade = parseStructuredTrade({ plannedEntry: "0.82855", plannedStop: "0.8269", plannedTarget: "0.8341" });
+  const result = assessTradePillars({
+    facts: {
+      instrument: "USDCHF", analysisType: "pre-trade", direction: "bullish", currentPrice: 0.82675,
+      trade: { visible: false, outcome: "plan_check" }, structuredTrade: trade,
+      plannedTrade: { entry: trade.entryPrice, stop: trade.stopLoss, target: trade.takeProfit },
+      risk: { stopShown: false, targetShown: false },
+    },
+    area: null, hasValidatedArea: false,
+  });
+  assert.equal(result.snapshotTitle, "YOUR PLANNED TRADE:");
+  const all = JSON.stringify(result);
+  assert.doesNotMatch(all, /in profit|against you|entered at|YOUR TRADE SO FAR/);
+  assert.match(all, /already beyond your planned stop/);
+  assert.ok(compilePillarItems(result.strengths).length >= 0);
+});

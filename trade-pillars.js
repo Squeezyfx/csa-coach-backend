@@ -639,13 +639,16 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
   const structuredStop = num(structured?.stopLoss);
   const structuredTarget = num(structured?.takeProfit);
   const structuredExit = num(structured?.exitPrice);
-  const structuredOutcome = ["win", "loss", "breakeven"].includes(structured?.outcome) ? structured.outcome : structured?.outcome === "open" ? "open" : null;
-  const tradeVisible = facts?.trade?.visible === true || Boolean(structuredDirection && structuredEntry !== null);
-  const chartOrder = tradeVisible && facts?.executedOrder ? facts.executedOrder : null;
+  const preTradeMode = facts?.analysisType === "pre-trade";
+  const structuredOutcome = preTradeMode ? null : ["win", "loss", "breakeven"].includes(structured?.outcome) ? structured.outcome : structured?.outcome === "open" ? "open" : null;
+  // A planned entry/stop/target is a plan check, not a placed/open trade.
+  const chartTradeVisible = facts?.trade?.visible === true && Boolean(facts?.executedOrder);
+  const tradeVisible = chartTradeVisible || (!preTradeMode && Boolean(structuredDirection && structuredEntry !== null));
+  const chartOrder = chartTradeVisible ? facts.executedOrder : null;
   // Trader-typed structured levels fill gaps in chart-read order lines. This
   // is the staging bug: stop/target were echoed in the response but discarded
   // here whenever an order was detected, so feedback claimed none existed.
-  const order = chartOrder || (structuredDirection && structuredEntry !== null)
+  const order = chartOrder || (!preTradeMode && structuredDirection && structuredEntry !== null)
     ? {
         ...(chartOrder || {}),
         // Trader-typed exact values win over chart-read estimates: shifting
@@ -682,7 +685,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     );
   const planned = offChart ? { entry: null, stop: null, target: null } : typedPlan;
   const plannedDir = plannedDirection(planned);
-  const dir = orderDir || plannedDir || areaDir || biasDir;
+  const dir = orderDir || structuredDirection || plannedDir || areaDir || biasDir;
   const isSell = dir === "sell";
   const protectWord = isSell ? "high" : "low";
   const targetWord = isSell ? "low" : "high";
@@ -1743,7 +1746,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
     if (review) {
       snapshotTitle = "YOUR PLANNED TRADE:";
       snapshot.push(
-        `Planned ${word} at ${fmtPrice(center)}${planned.entry === null ? " (the Entry 1 area)" : ""}.`
+        `Planned ${word} at ${planned.entry !== null ? (structured?.userPriceText?.entryPrice || fmtPrice(center)) : fmtPrice(center)}${planned.entry === null ? " (the Entry 1 area)" : ""}.`
       );
       if (planned.stop === null) {
         snapshot.push("No stop loss entered yet.");
@@ -1767,8 +1770,13 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         snapshot.push(
           `Price is now ${fmtPrice(current)}, ${priceDistance(current - center, symbol).text} ${
             current > center ? "above" : "below"
-          } your entry.`
+          } your planned entry.`
         );
+      }
+      if (current !== null && planned.stop !== null && userRisk !== null && (isSell ? current >= planned.stop : current <= planned.stop)) {
+        snapshot.push("Price is already beyond your planned stop, so this plan is no longer valid — do not enter it as planned.");
+      } else if (current !== null && planned.target !== null && userReward !== null && (isSell ? current <= planned.target : current >= planned.target)) {
+        snapshot.push("Price is already beyond your planned target, so this plan has passed — wait for a fresh setup.");
       }
     }
 

@@ -104,7 +104,7 @@ import { typedDateAccepted, typedDateCandidate } from "./typed-date-rescue.js";
 import { phaseContexts } from "./phase-context.js";
 import { entrySelectionDirection, alignedMarketState } from "./review-direction.js";
 import { slimResponseEnabled, toClientResponse, toJournalRecord } from "./client-response.js";
-import { parseStructuredTrade, structuredTradeSummary, structuredTradeMetrics, isStructuredPostTrade, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
+import { parseStructuredTrade, structuredTradeSummary, structuredTradeMetrics, isStructuredPostTrade, isStructuredPlannedTrade, isStructuredFastTrade, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
 import { sanitizeJournalNoteUpdate, plainJournalError } from "./journal-notes.js";
 import { performanceContext, createPerformanceCollector, recordStage, recordAiCall, summarizePerformance } from "./performance-timing.js";
 import crypto from "crypto";
@@ -27614,8 +27614,9 @@ function buildValidatedAnalysisFacts({
     .join(" ")
     .toLowerCase();
 
-  const structuredMetrics = structuredTradeMetrics(structuredTrade, submittedInstrument);
+  const structuredMetrics = structuredTradeMetrics(structuredTrade, submittedInstrument, analysisType);
   const tradeOutcome =
+    normalizeAnalysisType(analysisType) === "pre-trade" ? "plan_check" :
     structuredMetrics?.outcomeStatus ||
     (/stop(?:ped)? out|stop loss hit|lost|loss/.test(tradeOutcomeText)
       ? "loss"
@@ -27984,7 +27985,7 @@ function buildValidatedAnalysisFacts({
       assessable: risk.stopShown && risk.targetShown,
     },
     trade: {
-      visible: tradeVisible || Boolean(structuredTrade?.direction && structuredTrade?.entryPrice),
+      visible: tradeVisible || (normalizeAnalysisType(analysisType) !== "pre-trade" && Boolean(structuredTrade?.direction && structuredTrade?.entryPrice)),
       outcome: tradeOutcome,
       direction: structuredTrade?.direction || executedOrder?.direction || null,
     },
@@ -30650,6 +30651,7 @@ function applyPlanToAnalysisResponse({
     outcome: controlled.structuredTrade?.outcome || responseBody.structuredTrade?.outcome || responseBody.beginnerSummary?.structuredTrade?.outcome || null,
     weaknesses: controlled.weaknesses,
     tradeMistakes: controlled.tradeMistakes,
+    structuredTrade: controlled.structuredTrade || responseBody.structuredTrade || null,
   });
   const safeMistakes = pillarMistakes.length
     ? [
@@ -32347,13 +32349,14 @@ async function runChartReview(req, res) {
         : null;
     let timeframe = requestedTimeframe;
     let submittedInstrument = instrument || pair || selectedPair || "Not provided";
-    const submittedNotes = [notes || userNotes || "", structuredTradeSummary(structuredTrade)].filter(Boolean).join("\n");
-    let normalizedSymbol = normalizeSymbol(submittedInstrument);
     const mode = normalizeAnalysisType(analysisType);
-    // Structured post-trade: trader-typed direction/prices are authoritative,
-    // so extra vision readers (price map, focused fallback, close-stacked
-    // lines, native impulse) add ~30s without changing the user's trade.
-    const structuredPostTrade = isStructuredPostTrade(mode, structuredTrade);
+    const submittedNotes = [notes || userNotes || "", structuredTradeSummary(structuredTrade, mode)].filter(Boolean).join("\n");
+    let normalizedSymbol = normalizeSymbol(submittedInstrument);
+    // Structured post-trade AND structured planned pre-trade: trader-typed
+    // prices are authoritative, so extra vision readers (price map, focused
+    // fallback, close-stacked lines, native impulse) add ~30s without
+    // changing the trade/plan being judged. Pre runs spiked to 61-65s/7 calls.
+    const structuredPostTrade = isStructuredFastTrade(mode, structuredTrade);
     let selectedTimeframeProfile = getSupportedCsaTimeframeProfile(timeframe);
     const benchmarkAutoDetectContext =
       benchmarkDryRun &&
@@ -34081,7 +34084,7 @@ async function runChartReview(req, res) {
             ok: false,
             matches: [],
             independentlyReadLines: [],
-            reason: structuredPostTrade ? "Skipped for structured post-trade speed; trader-typed prices are authoritative." : "Skipped in credit-saving benchmark diagnostic mode.",
+            reason: structuredPostTrade ? "Skipped for structured trade/plan speed; trader-typed prices are authoritative." : "Skipped in credit-saving benchmark diagnostic mode.",
             skippedForStructuredPostTrade: structuredPostTrade,
           })
         : extractVisibleFrameworkPriceMap({
@@ -35166,8 +35169,8 @@ async function runChartReview(req, res) {
       benchmarkDiagnosticOnly || structuredPostTrade || skipImpulseForVerifiedInventory
         ? {
             usable: false,
-            source: benchmarkDiagnosticOnly ? "credit_saving_benchmark_diagnostic" : structuredPostTrade ? "structured_post_trade_skip" : "provider_inventory_verified_skip",
-            reason: structuredPostTrade ? "Structured post-trade: extra impulse-mapping vision calls were skipped for speed." : "Current-period inventory owns the Fib frame; extra impulse-mapping vision calls were skipped.",
+            source: benchmarkDiagnosticOnly ? "credit_saving_benchmark_diagnostic" : structuredPostTrade ? "structured_trade_plan_skip" : "provider_inventory_verified_skip",
+            reason: structuredPostTrade ? "Structured trade/plan: extra impulse-mapping vision calls were skipped for speed." : "Current-period inventory owns the Fib frame; extra impulse-mapping vision calls were skipped.",
           }
         : await extractChartNativeImpulseAnchors({
         imageBase64,
@@ -35554,7 +35557,7 @@ ${(visualReview?.strategyMissingInformation || []).length
               verdict: visualReview?.strategyVerdict || null,
             }
           : null,
-    }), structuredTrade, normalizedSymbol || submittedInstrument);
+    }), structuredTrade, normalizedSymbol || submittedInstrument, mode);
 
     analysis = finalFeedback.analysis;
 
@@ -35570,8 +35573,8 @@ ${(visualReview?.strategyMissingInformation || []).length
     const dashboardFeedback = reconcileStructuredTradeFeedback(applyControlledFeedbackToDashboard(
       legacyDashboardFeedback,
       finalFeedback
-    ), structuredTrade, normalizedSymbol || submittedInstrument);
-    visualReview = reconcileStructuredTradeFeedback(visualReview, structuredTrade, normalizedSymbol || submittedInstrument);
+    ), structuredTrade, normalizedSymbol || submittedInstrument, mode);
+    visualReview = reconcileStructuredTradeFeedback(visualReview, structuredTrade, normalizedSymbol || submittedInstrument, mode);
     const dashboardAliases = buildDashboardAliases(dashboardFeedback);
     const structureLabel =
       marketReference.profile?.structureLabel ||
@@ -35635,7 +35638,7 @@ ${(visualReview?.strategyMissingInformation || []).length
     } catch (error) {
       console.warn("[clean-chart] skipped:", error?.message || error);
     }
-    const beginnerSummary = buildBeginnerSummary({ finalFeedback, facts: analysisFacts, structuredTrade, chartOverlay, symbol: normalizedSymbol || submittedInstrument });
+    const beginnerSummary = buildBeginnerSummary({ finalFeedback, facts: analysisFacts, structuredTrade, chartOverlay, symbol: normalizedSymbol || submittedInstrument, analysisType: mode });
     const responseBody = {
       success: true,
       beginnerSummary,
