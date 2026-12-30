@@ -136,6 +136,13 @@ const CLAUDE_MODEL = process.env.CLAUDE_MODEL || "claude-sonnet-5";
 // the 16-chart benchmark before using it for customers.
 const CHART_VALIDATION_MODEL = process.env.CHART_VALIDATION_MODEL || "claude-haiku-4-5";
 const CHART_VALIDATION_OPENAI_MODEL = process.env.CHART_VALIDATION_OPENAI_MODEL || "gpt-4.1-mini";
+// The detection schema is ~45 fields plus axis arrays, so a 750-token cap
+// truncated the first response and forced a second ~9s call (16.5s total in
+// production logs). The successful retry used 1100; giving the FIRST call
+// 1200 lets it finish in one pass. A higher cap does not slow a response
+// that ends earlier — generation stops at the closing brace.
+const CHART_VALIDATION_MAX_TOKENS = 1200;
+const CHART_VALIDATION_RETRY_MAX_TOKENS = 1500;
 const VISUAL_REVIEW_MODEL = process.env.VISUAL_REVIEW_MODEL || CLAUDE_MODEL;
 const VISUAL_REVIEW_MAX_TOKENS = Math.max(600, Number(process.env.VISUAL_REVIEW_MAX_TOKENS) || 2000);
 // SKIP_VISUAL_REVIEW=on leaves out the full visual review (the slowest step). The levels, entries and
@@ -1670,7 +1677,7 @@ async function saveCompletedReview({
 
 
 const CHART_DETECTION_PROMPT = `
-You are CSA Coach's chart screenshot validator. Return ONLY valid JSON.
+You are CSA Coach's chart screenshot validator. Return ONLY valid JSON, compact on one line with no pretty-printing or extra whitespace. Keep chartValidityReason, insufficientDataReason, visibleTrigger and notes to at most 12 words each. Still return every field in the shape below and every axis tick/date you can read — compact formatting only, never omit data to save space.
 
 Your job is to decide whether the uploaded image contains a usable financial trading chart.
 
@@ -5651,18 +5658,21 @@ async function runChartValidationRescue({ imageBase64, mimeType }) {
 
 async function readChartDetectionResponse(options, { singleValidation = false } = {}) {
   const decode = (response) => {
-    if (response?.raw?.status === "incomplete" ||
-        response?.raw?.stop_reason === "max_tokens") return null;
     const value = extractJsonObject(response?.text || "");
-    return value && typeof value === "object" && !Array.isArray(value) &&
+    const usable = value && typeof value === "object" && !Array.isArray(value) &&
       typeof value.isTradingChart === "boolean" ? value : null;
+    if (usable) return usable;
+    // Unparseable text is unusable whether or not the provider also flags
+    // max_tokens/incomplete; a fully parseable object above is complete by
+    // construction, so the flag alone never forces a retry.
+    return null;
   };
   // Semantic success for the AI guard: only a usable parsed validation
   // consumes the single chart_validation success slot. A malformed or
   // max_tokens-truncated response is a genuine failure, so the one retry
   // below is allowed instead of hitting AI_CALL_CAP (19cc9dc regression).
   const isSuccessResponse = (r) => Boolean(decode(r));
-  let response = await runVisionModel({ ...options, maxTokens: 750, isSuccessResponse });
+  let response = await runVisionModel({ ...options, maxTokens: CHART_VALIDATION_MAX_TOKENS, isSuccessResponse });
   let parsed = decode(response);
   let recovered = false;
   if (!parsed) {
@@ -5673,9 +5683,9 @@ async function readChartDetectionResponse(options, { singleValidation = false } 
     // judgment about the uploaded image.
     response = await runVisionModel({
       ...options,
-      maxTokens: 1100,
+      maxTokens: CHART_VALIDATION_RETRY_MAX_TOKENS,
       isSuccessResponse,
-      userText: options.userText + "\nReturn a complete compact JSON object. Keep notes brief. The previous response was incomplete or malformed.",
+      userText: options.userText + "\nReturn a complete compact JSON object on one line. Keep reason and notes to at most 12 words. The previous response was incomplete or malformed.",
     });
     parsed = decode(response);
     recovered = Boolean(parsed);

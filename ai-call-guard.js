@@ -9,8 +9,8 @@ import crypto from "node:crypto";
 //
 // "Success" is semantic, not transport-level: callers may pass
 // isSuccessResponse(result) to say whether a returned response is usable.
-// A malformed chart_validation response (e.g. stop_reason max_tokens at the
-// reduced 750-token budget) must not consume the single success slot, or the
+// A malformed chart_validation response (e.g. truncated JSON) must not
+// consume the single success slot, or the
 // legitimate retry hits AI_CALL_CAP and the whole review stops before
 // validation (19cc9dc regression).
 export const AI_CALL_CAPS = Object.freeze({
