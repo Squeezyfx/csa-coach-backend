@@ -2026,14 +2026,25 @@ function csaElapsedMs(startedAt) {
   );
 }
 
-function csaTimingLog(stage, startedAt, extra = {}) {
-  console.log("CSA PERFORMANCE:", {
-    buildId: CSA_BUILD_ID,
-    stage,
-    elapsedMs: csaElapsedMs(startedAt),
-    ...extra,
-  });
+function csaTimingLog(stage, startedAt, extra = {}, collector = null) {
+  const elapsedMs = csaElapsedMs(startedAt);
+  if (collector && typeof collector === "object") collector[stage] = (collector[stage] || 0) + elapsedMs;
+  console.log("CSA PERFORMANCE:", { buildId: CSA_BUILD_ID, stage, elapsedMs, ...extra });
+  return elapsedMs;
 }
+function csaTimingSummary(collector, totalStartedAt, extra = {}) {
+  const stages = { ...(collector || {}) };
+  const aiMs = ["chart_validation","full_visual_review_initial","focused_framework_price_map","full_visual_review_resync_rerun","focused_framework_price_map_resync_rerun","focused_chart_native_entry_fallback","close_stacked_line_reader"].reduce((sum,k)=>sum+(stages[k]||0),0);
+  const marketMs = ["market_reference_fetch","final_visible_sync_initial"].reduce((sum,k)=>sum+(stages[k]||0),0);
+  const dbMs = ["auth_db","entitlement_db","strategy_db","journal_db"].reduce((sum,k)=>sum+(stages[k]||0),0);
+  const summary = { totalMs: csaElapsedMs(totalStartedAt), aiMs, marketMs, dbMs, stages, ...extra };
+  console.log("CSA PERFORMANCE SUMMARY:", JSON.stringify({ buildId: CSA_BUILD_ID, ...summary }));
+  return summary;
+}
+// Short market-reference cache: historical cutoffs are immutable, live cutoffs
+// only reuse for 45s. Clone on read/write because downstream code mutates it.
+const marketReferenceCache = new Map();
+const MARKET_REFERENCE_CACHE_MAX = 30;
 
 function normalizeUserFacingTypography(value = "") {
   return String(value ?? "")
@@ -3531,7 +3542,26 @@ async function formingValuesAtCutoff({ values = [], interval, providerSymbol, cu
   }
 }
 
-async function fetchTwelveDataStructureLevels({
+async function fetchTwelveDataStructureLevels(args = {}) {
+  const cutoffText = String(args.chartCutoff?.endDateTime || args.chartDate?.toISOString?.() || args.chartDate || "");
+  const cutoffMs = Date.parse(cutoffText.replace(" ", "T"));
+  const historical = Number.isFinite(cutoffMs) && Date.now() - cutoffMs > 24 * 60 * 60 * 1000;
+  const ttlMs = historical ? 6 * 60 * 60 * 1000 : 45 * 1000;
+  const key = JSON.stringify([args.symbol,args.timeframe,args.timezone,args.analysisType,args.providerOverride || "",cutoffText,args.chartCutoff?.mode || ""]);
+  const hit = marketReferenceCache.get(key);
+  if (hit && Date.now() - hit.createdAt <= ttlMs) {
+    console.log("CSA PERFORMANCE:", { buildId: CSA_BUILD_ID, stage: "market_reference_cache_hit", elapsedMs: 0, historical });
+    return structuredClone(hit.value);
+  }
+  if (hit) marketReferenceCache.delete(key);
+  const value = await fetchTwelveDataStructureLevelsUncached(args);
+  if (value?.ok === true) {
+    if (marketReferenceCache.size >= MARKET_REFERENCE_CACHE_MAX) marketReferenceCache.delete(marketReferenceCache.keys().next().value);
+    marketReferenceCache.set(key, { createdAt: Date.now(), value: structuredClone(value) });
+  }
+  return value;
+}
+async function fetchTwelveDataStructureLevelsUncached({
   symbol,
   chartDate,
   timeframe = "H1",
@@ -32252,21 +32282,21 @@ async function reviewBeforeEntry({ req, chartDetection, candle, instrument, time
 }
 
 async function runChartReview(req, res) {
+  const performanceStages = {};
+  const requestStartedAt = csaNowMs();
   try {
     const replay = req.entryPlanReplay || null;
     const benchmarkDryRun = replay ? true : isAuthorizedBenchmarkDryRun(req);
+    const authStartedAt = csaNowMs();
     const requestAuth = benchmarkDryRun
-      ? {
-          accessToken: "",
-          user: {
-            id: "00000000-0000-0000-0000-000000000000",
-            email: "benchmark-dry-run@internal.invalid",
-          },
-        }
+      ? { accessToken: "", user: { id: "00000000-0000-0000-0000-000000000000", email: "benchmark-dry-run@internal.invalid" } }
       : await getRequestUser(req);
+    csaTimingLog("auth_db", authStartedAt, {}, performanceStages);
+    const entitlementStartedAt = csaNowMs();
     const entitlement = benchmarkDryRun
       ? createBenchmarkDryRunEntitlement(req.body?.benchmarkPlan)
       : await getUserPlanEntitlement(requestAuth.user.id);
+    csaTimingLog("entitlement_db", entitlementStartedAt, {}, performanceStages);
 
     if (!isAiProviderConfigured()) return res.status(500).json({ success: false, error: getAiConfigurationError() });
     if (!req.file) return res.status(400).json({ success: false, error: "No chart image uploaded." });
@@ -32334,18 +32364,11 @@ async function runChartReview(req, res) {
     const benchmarkDiagnosticOnly =
       benchmarkDryRun &&
       (Boolean(replay) || String(benchmarkDiagnosticSummaryOnly || "").trim().toLowerCase() === "true");
+    const strategyStartedAt = csaNowMs();
     const selectedStrategy = benchmarkDryRun
-      ? {
-          analysisFramework: "csa",
-          strategy: null,
-          snapshot: null,
-        }
-      : await resolveSelectedStrategy({
-          userId: requestAuth.user.id,
-          entitlement,
-          analysisFramework,
-          strategyId,
-        });
+      ? { analysisFramework: "csa", strategy: null, snapshot: null }
+      : await resolveSelectedStrategy({ userId: requestAuth.user.id, entitlement, analysisFramework, strategyId });
+    csaTimingLog("strategy_db", strategyStartedAt, {}, performanceStages);
     const imageBase64 = req.file.buffer.toString("base64");
     const mimeType = req.file.mimetype || "image/png";
     let selectedDateText = chartDate || tradeDate || "";
@@ -32398,6 +32421,7 @@ async function runChartReview(req, res) {
       : getCachedCompletedAnalysis(analysisFingerprint);
 
     if (cachedCompletedAnalysis) {
+      csaTimingSummary(performanceStages, requestStartedAt, { cacheHit: true, symbol: normalizedSymbol, timeframe });
       cachedCompletedAnalysis.entitlement = entitlement;
       cachedCompletedAnalysis.cacheHit = true;
       cachedCompletedAnalysis.analysisFingerprint = analysisFingerprint;
@@ -32414,8 +32438,7 @@ async function runChartReview(req, res) {
       enforceAttemptLimits({ res, requestAuth, entitlement });
     }
 
-    const totalAnalysisStartedAt =
-      csaNowMs();
+    const totalAnalysisStartedAt = requestStartedAt;
 
     console.log("CSA PERFORMANCE CONFIG:", {
       buildId: CSA_BUILD_ID,
@@ -32446,7 +32469,7 @@ async function runChartReview(req, res) {
           chartDetection?.validationRescueUsed === true,
         evidenceScore:
           chartDetection?.validationEvidenceScore ?? null,
-      }
+      }, performanceStages
     );
 
     if (chartDetection.readError === true) {
@@ -33208,10 +33231,7 @@ async function runChartReview(req, res) {
       marketReference = await requestMarketReference();
     }
 
-    csaTimingLog(
-      "market_reference_fetch",
-      marketReferenceStartedAt
-    );
+    csaTimingLog("market_reference_fetch", marketReferenceStartedAt, {}, performanceStages);
 
     // Nothing is saved or counted. 503 so the attempt limiter does not count it as the trader's failure.
     if (String(process.env.NO_DATA_STOP || "on").toLowerCase() !== "off" && shouldStopForMissingData(marketReference)) {
@@ -34021,7 +34041,7 @@ async function runChartReview(req, res) {
       {
         adjusted:
           initialFinalVisibleSync.adjusted === true,
-      }
+      }, performanceStages
     );
 
     /*
@@ -34079,10 +34099,7 @@ async function runChartReview(req, res) {
     let dedicatedFrameworkPriceMap =
       initialFrameworkPriceMap;
 
-    csaTimingLog(
-      "full_visual_review_initial",
-      fullVisualStartedAt
-    );
+    csaTimingLog("full_visual_review_initial", fullVisualStartedAt, {}, performanceStages);
 
     csaTimingLog(
       "focused_framework_price_map",
@@ -34095,7 +34112,7 @@ async function runChartReview(req, res) {
             ? dedicatedFrameworkPriceMap.matches.length
             : 0,
         overlappedWithVisualReview: true,
-      }
+      }, performanceStages
     );
 
     // If the lightweight chart validator could not read the final close but
@@ -34186,10 +34203,7 @@ async function runChartReview(req, res) {
         dedicatedFrameworkPriceMap =
           refreshedFrameworkPriceMap;
 
-        csaTimingLog(
-          "full_visual_review_resync_rerun",
-          visualRerunStartedAt
-        );
+        csaTimingLog("full_visual_review_resync_rerun", visualRerunStartedAt, {}, performanceStages);
 
         csaTimingLog(
           "focused_framework_price_map_resync_rerun",
@@ -34202,7 +34216,7 @@ async function runChartReview(req, res) {
                 ? dedicatedFrameworkPriceMap.matches.length
                 : 0,
             overlappedWithVisualReview: true,
-          }
+          }, performanceStages
         );
       }
     }
@@ -35126,7 +35140,7 @@ async function runChartReview(req, res) {
             ? focusedChartNativeFallback.candidates.length
             : 0,
           visibleCurrentWeekFrame,
-        }
+        }, performanceStages
       );
     }
 
@@ -35151,9 +35165,7 @@ async function runChartReview(req, res) {
       };
     }
 
-    csaTimingLog("close_stacked_line_reader", closeStackedLineStartedAt, {
-      returned: closeStackedLines.length,
-    });
+    csaTimingLog("close_stacked_line_reader", closeStackedLineStartedAt, { returned: closeStackedLines.length }, performanceStages);
 
     visualReview =
       mergeDedicatedFrameworkPriceMapIntoVisualReview({
@@ -35916,6 +35928,7 @@ ${(visualReview?.strategyMissingInformation || []).length
 
     // Commit journal + usage only after analysis and response construction
     // have both completed successfully.
+    const journalStartedAt = csaNowMs();
     const journalSave = benchmarkDryRun
       ? {
           savedToJournal: false,
@@ -35957,7 +35970,7 @@ ${(visualReview?.strategyMissingInformation || []).length
         beginnerSummary,
         structuredTrade: structuredTrade.hasAny ? structuredTrade : null,
       });
-
+    csaTimingLog("journal_db", journalStartedAt, { saved: journalSave.savedToJournal === true }, performanceStages);
     // Free-plan funnel: tell GoHighLevel when a Starter subscriber has done their first review or used
     // their last free one, so follow-up emails can start. Best effort, never delays or fails the review.
     if (journalSave.savedToJournal && requestAuth.user?.email) {
@@ -35990,16 +36003,8 @@ ${(visualReview?.strategyMissingInformation || []).length
         updatedEntitlement,
     }, entryWord));
 
-    csaTimingLog(
-      "total_analysis_to_commit",
-      totalAnalysisStartedAt,
-      {
-        selectedEntryCount:
-          Number(
-            analysisFacts?.selectedEntryCount || 0
-          ),
-      }
-    );
+    csaTimingLog("total_analysis_to_commit", totalAnalysisStartedAt, { selectedEntryCount: Number(analysisFacts?.selectedEntryCount || 0) }, performanceStages);
+    finalClientResponse.performanceTimings = csaTimingSummary(performanceStages, totalAnalysisStartedAt, { cacheHit: false, symbol: normalizedSymbol, timeframe });
 
     console.log(
       "CSA v4.6.7 completed analysis commit:",

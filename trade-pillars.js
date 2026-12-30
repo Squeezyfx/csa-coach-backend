@@ -1097,16 +1097,16 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
           `${resultMove > 0 ? "In profit" : "Against you"} (${sign}${resultPips} pips)`, { priority: 0 });
       }
       if (outcome === "loss" && nearLevel(sl)) {
-        add(strengths, "management", `You exited${exitText}, close to your stop loss at ${fmtPrice(sl)}, so the loss stayed close to plan.`, "Loss kept to plan", { priority: 0 });
+        add(strengths, "management", `You exited${exitText}, close to your stop loss at ${userAt("stopLoss", sl)}, so the loss stayed close to plan.`, "Loss kept to plan", { priority: 0 });
         next.management = "Keep honouring the stop. Next trade, improve the entry location and confirmation rather than widening risk.";
       } else if (outcome === "win" && nearLevel(tp)) {
-        add(strengths, "management", `You exited${exitText}, close to your take profit at ${fmtPrice(tp)}, so the plan was followed through.`, "Target plan followed", { priority: 0 });
+        add(strengths, "management", `You exited${exitText}, close to your take profit at ${userAt("takeProfit", tp)}, so the plan was followed through.`, "Target plan followed", { priority: 0 });
         next.management = "Keep taking profit at the planned level unless price clearly breaks and holds beyond it.";
       } else if (outcome === "loss") {
-        add(weaknesses, "management", `This ${word} closed as a loss${exitText}${sl !== null ? `; your stop loss was ${fmtPrice(sl)}` : ""}. Judge whether the entry was early or into a level, not just the result.`, "Loss exit to review", { priority: 0, why: WHY.loss });
+        add(weaknesses, "management", `This ${word} closed as a loss${exitText}${sl !== null ? `; your stop loss was ${userAt("stopLoss", sl)}` : ""}. Judge whether the entry was early or into a level, not just the result.`, "Loss exit to review", { priority: 0, why: WHY.loss });
         next.management = "Keep the original stop next time and wait for confirmation at the level before entering.";
       } else if (outcome === "win") {
-        add(strengths, "management", `This ${word} closed as a win${exitText}${tp !== null ? `; your take profit was ${fmtPrice(tp)}` : ""}.`, "Winning exit recorded", { priority: 0 });
+        add(strengths, "management", `This ${word} closed as a win${exitText}${tp !== null ? `; your take profit was ${userAt("takeProfit", tp)}` : ""}.`, "Winning exit recorded", { priority: 0 });
         next.management = "Repeat the same planned exit process; do not move the target further just because price is moving.";
       } else if (outcome === "breakeven") {
         add(strengths, "management", `This ${word} closed around breakeven${exitText}, so capital was protected.`, "Breakeven exit", { priority: 0 });
@@ -1190,7 +1190,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
       snapshot.push(
         approx
           ? `Stop loss at ${at(sl, "stopLoss")} is past your entry, so some profit is locked in.`
-          : `Stop loss at ${fmtPrice(sl)} is past your entry, so ${priceDistance(Math.abs(entry - sl), symbol).text} of profit is locked in.`
+          : `Stop loss at ${userAt("stopLoss", sl)} is past your entry, so ${priceDistance(Math.abs(entry - sl), symbol).text} of profit is locked in.`
       );
     } else if (riskDist !== null) {
       snapshot.push(approx ? `Stop loss at ${at(sl, "stopLoss")}.` : `Stop loss at ${userAt("stopLoss", sl)}, ${priceDistance(riskDist, symbol).text} from your entry.`);
@@ -1748,20 +1748,20 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
       if (planned.stop === null) {
         snapshot.push("No stop loss entered yet.");
       } else if (userRisk !== null) {
-        snapshot.push(`Stop loss at ${fmtPrice(planned.stop)}, ${priceDistance(userRisk, symbol).text} from your entry.`);
+        snapshot.push(`Stop loss at ${structured?.userPriceText?.stopLoss || fmtPrice(planned.stop)}, ${priceDistance(userRisk, symbol).text} from your entry.`);
       } else {
-        snapshot.push(`Stop loss at ${fmtPrice(planned.stop)}, which is on the wrong side of your entry.`);
+        snapshot.push(`Stop loss at ${structured?.userPriceText?.stopLoss || fmtPrice(planned.stop)}, which is on the wrong side of your entry.`);
       }
       if (planned.target === null) {
         snapshot.push("No take profit entered yet.");
       } else if (userReward !== null) {
         snapshot.push(
-          `Take profit at ${fmtPrice(planned.target)}, ${priceDistance(userReward, symbol).text} from your entry${
+          `Take profit at ${structured?.userPriceText?.takeProfit || fmtPrice(planned.target)}, ${priceDistance(userReward, symbol).text} from your entry${
             userRisk ? ` (${(userReward / userRisk).toFixed(1)} times your risk)` : ""
           }.`
         );
       } else {
-        snapshot.push(`Take profit at ${fmtPrice(planned.target)}, which is on the wrong side of your entry.`);
+        snapshot.push(`Take profit at ${structured?.userPriceText?.takeProfit || fmtPrice(planned.target)}, which is on the wrong side of your entry.`);
       }
       if (current !== null && Math.abs(current - center) > center * 0.0003) {
         snapshot.push(

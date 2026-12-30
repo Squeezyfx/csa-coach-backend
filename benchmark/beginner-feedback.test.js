@@ -201,3 +201,24 @@ test("round2 exact prices, exit wins, repeated mistake pills", async () => {
   assert.equal(pills.repeatedMistakePills[0].severity, "high");
   assert.equal(pills.repeatedMistakePills[0].tone, "red");
 });
+
+test("round3 exact display deep, nested exit aliases win both EURUSD cases", async () => {
+  const { reconcileStructuredTradeFeedback, structuredTradeMetrics } = await import("../beginner-feedback.js");
+  for (const body of [
+    {direction:"sell",outcome:"open_unknown",entryPrice:"1.1359",stopLoss:"1.1383",exitPrice:"1.12408"},
+    {structuredTrade: JSON.stringify({direction:"sell",outcome:"open",entry:"1.1359",sl:"1.1383",resultPrice:"1.12408"})},
+    {direction:"sell",outcome:"unknown",entryPrice:"1.1359",stopLoss:"1.1383",currentPrice:"1.12408"},
+  ]) {
+    const trade=parseStructuredTrade(body); const m=structuredTradeMetrics(trade,"EURUSD");
+    assert.equal(m.resultPips,118.2); assert.equal(m.resultR,4.92); assert.equal(m.resultPriceSource,"user_exit");
+    const rec=reconcileStructuredTradeFeedback({analysis:"Sell entered at 1.13576. Stop loss at 1.13838. Price is now 1.13354.",strengths:[{text:"Your entry 1.13576, your stop 1.13838, your exit 1.12410"}],coachAdvice:["Keep your stop loss at 1.13838"],chartGeometry:{trade:{entry:1.13576,stop:1.13838,targets:[]}}},trade);
+    const all=JSON.stringify(rec);
+    assert.doesNotMatch(all,/1\.13576|1\.13838|Price is now 1\.13354/);
+    assert.match(all,/1\.1359/); assert.match(all,/1\.1383/); assert.match(all,/1\.12408/);
+    assert.equal(rec.displayPriceSource,"user_entered_exact");
+  }
+  const aud=parseStructuredTrade({direction:"sell",entryPrice:"111.62",stopLoss:"111.73",takeProfit:"110.92",exitPrice:"111.19"});
+  const rec=reconcileStructuredTradeFeedback({analysis:"Your entry 111.616, stop loss at 111.717, take profit at 110.879, exit at 111.190",entry1:{levelText:"111.640"}},aud);
+  assert.match(rec.analysis,/111\.62.*111\.73.*110\.92.*111\.19/);
+  assert.equal(rec.entry1.levelText,"111.640"); // coach area untouched
+});

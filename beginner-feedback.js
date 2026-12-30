@@ -47,20 +47,26 @@ const firstPresent = (body, keys) => {
  * breaking older clients that only send plannedEntry/plannedStop/plannedTarget.
  */
 export function parseStructuredTrade(body = {}) {
-  const source = isObject(body) ? body : {};
+  let source = isObject(body) ? body : {};
+  // Frontend variants have sent the same fields nested / JSON-encoded.
+  for (const key of ["structuredTrade", "structured_trade", "tradeDetails", "trade_details"]) {
+    let nested = source[key];
+    if (typeof nested === "string") { try { nested = JSON.parse(nested); } catch { nested = null; } }
+    if (isObject(nested)) source = { ...nested, ...source };
+  }
   const trade = {
     direction: normalizeTradeDirection(firstPresent(source, ["direction", "tradeDirection", "trade_direction", "side"])),
     outcome: normalizeTradeOutcome(firstPresent(source, ["outcome", "tradeOutcome", "trade_outcome", "result"])),
     entryPrice: parseTradePrice(firstPresent(source, ["entryPrice", "entry_price", "entry", "plannedEntry", "planned_entry"])),
     stopLoss: parseTradePrice(firstPresent(source, ["stopLoss", "stop_loss", "stop", "plannedStop", "planned_stop", "sl"])),
     takeProfit: parseTradePrice(firstPresent(source, ["takeProfit", "take_profit", "target", "plannedTarget", "planned_target", "tp"])),
-    exitPrice: parseTradePrice(firstPresent(source, ["exitPrice", "exit_price", "exit", "closePrice", "close_price"])),
+    exitPrice: parseTradePrice(firstPresent(source, ["exitPrice", "exit_price", "exit", "closePrice", "close_price", "resultPrice", "result_price", "currentExitPrice", "exitCurrentPrice", "priceNow", "currentPrice"])),
   };
   trade.userPriceText = {
     entryPrice: trade.entryPrice ? cleanText(firstPresent(source, ["entryPrice", "entry_price", "entry", "plannedEntry", "planned_entry"])).replace(/,/g, "") : null,
     stopLoss: trade.stopLoss ? cleanText(firstPresent(source, ["stopLoss", "stop_loss", "stop", "plannedStop", "planned_stop", "sl"])).replace(/,/g, "") : null,
     takeProfit: trade.takeProfit ? cleanText(firstPresent(source, ["takeProfit", "take_profit", "target", "plannedTarget", "planned_target", "tp"])).replace(/,/g, "") : null,
-    exitPrice: trade.exitPrice ? cleanText(firstPresent(source, ["exitPrice", "exit_price", "exit", "closePrice", "close_price"])).replace(/,/g, "") : null,
+    exitPrice: trade.exitPrice ? cleanText(firstPresent(source, ["exitPrice", "exit_price", "exit", "closePrice", "close_price", "resultPrice", "result_price", "currentExitPrice", "exitCurrentPrice", "priceNow", "currentPrice"])).replace(/,/g, "") : null,
   };
   trade.hasAny = Object.values(trade).some((value) => value !== null && value !== false && typeof value !== "object");
   return trade;
@@ -71,10 +77,10 @@ export function structuredTradeSummary(trade) {
   const parts = [];
   if (trade.direction) parts.push(`Direction: ${trade.direction}`);
   if (trade.outcome) parts.push(`Outcome: ${trade.outcome}`);
-  if (trade.entryPrice) parts.push(`Entry: ${trade.entryPrice}`);
-  if (trade.stopLoss) parts.push(`Stop loss: ${trade.stopLoss}`);
-  if (trade.takeProfit) parts.push(`Take profit: ${trade.takeProfit}`);
-  if (trade.exitPrice) parts.push(`Exit: ${trade.exitPrice}`);
+  if (trade.entryPrice) parts.push(`Entry: ${trade.userPriceText?.entryPrice || trade.entryPrice}`);
+  if (trade.stopLoss) parts.push(`Stop loss: ${trade.userPriceText?.stopLoss || trade.stopLoss}`);
+  if (trade.takeProfit) parts.push(`Take profit: ${trade.userPriceText?.takeProfit || trade.takeProfit}`);
+  if (trade.exitPrice) parts.push(`Exit: ${trade.userPriceText?.exitPrice || trade.exitPrice}`);
   return parts.length ? `Trader-provided trade details — ${parts.join("; ")}.` : "";
 }
 
@@ -154,7 +160,7 @@ export function structuredTradeFeedback(trade) {
   } else if (m.derivedOutcome === "win" && m.exitNearTarget) {
     strengths.push(`Trade management: You exited at ${px("exitPrice", m.exitPrice)}, close to your take profit at ${px("takeProfit", m.takeProfit)}, so the plan was followed through${m.resultR !== null ? ` (${m.resultR}R)` : ""}.`);
   } else if (m.outcome && m.outcome !== "open") {
-    const line = `Trade management: This ${m.direction || "trade"} closed as a ${m.outcome}${m.exitPrice ? ` at ${m.exitPrice}` : ""}${m.resultR !== null ? ` (${m.resultR}R)` : ""}; compare the exit with your stop ${m.stopLoss ?? "not provided"} and target ${m.takeProfit ?? "not provided"}.`;
+    const line = `Trade management: This ${m.direction || "trade"} closed as a ${m.outcome}${m.exitPrice ? ` at ${px("exitPrice", m.exitPrice)}` : ""}${m.resultR !== null ? ` (${m.resultR}R)` : ""}; compare the exit with your stop ${px("stopLoss", m.stopLoss) ?? "not provided"} and target ${px("takeProfit", m.takeProfit) ?? "not provided"}.`;
     (m.derivedOutcome === "loss" ? weaknesses : strengths).push(line);
   } else if (m.exitPrice) {
     strengths.push(`Trade management: Exit recorded at ${px("exitPrice", m.exitPrice)}, so management can be reviewed against your stop and target.`);
@@ -182,10 +188,10 @@ const sanitizeText = (text, trade, feedback) => {
   if (!trade?.hasAny) return out;
   out = out.split("\n").map((line) => {
     if (!contradictsStructured(line, trade)) return line;
-    if (/no stop loss marked/i.test(line) && trade.stopLoss) return line.replace(/.*no stop loss marked\.?/i, `- Stop loss you provided: ${trade.stopLoss}.`);
-    if (/no take profit marked/i.test(line) && trade.takeProfit) return line.replace(/.*no take profit marked\.?/i, `- Take profit you provided: ${trade.takeProfit}.`);
-    if (/add a stop loss/i.test(line) && trade.stopLoss) return line.replace(/add a stop loss[^.]*\.?/i, `Keep your stop loss at ${trade.stopLoss} unless the level proves it wrong.`);
-    if (/add a take profit/i.test(line) && trade.takeProfit) return line.replace(/add a take profit[^.]*\.?/i, `Keep your take profit at ${trade.takeProfit} or take partial profit at the nearest key level.`);
+    if (/no stop loss marked/i.test(line) && trade.stopLoss) return line.replace(/.*no stop loss marked\.?/i, `- Stop loss you provided: ${trade.userPriceText?.stopLoss || trade.stopLoss}.`);
+    if (/no take profit marked/i.test(line) && trade.takeProfit) return line.replace(/.*no take profit marked\.?/i, `- Take profit you provided: ${trade.userPriceText?.takeProfit || trade.takeProfit}.`);
+    if (/add a stop loss/i.test(line) && trade.stopLoss) return line.replace(/add a stop loss[^.]*\.?/i, `Keep your stop loss at ${trade.userPriceText?.stopLoss || trade.stopLoss} unless the level proves it wrong.`);
+    if (/add a take profit/i.test(line) && trade.takeProfit) return line.replace(/add a take profit[^.]*\.?/i, `Keep your take profit at ${trade.userPriceText?.takeProfit || trade.takeProfit} or take partial profit at the nearest key level.`);
     return feedback.weaknesses[0] || feedback.strengths[0] || line;
   }).join("\n");
   return out;
@@ -211,15 +217,41 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null) {
     [geometryTrade.targets?.[0], trade.userPriceText?.takeProfit || trade.takeProfit],
     [geometryTrade.exit, trade.userPriceText?.exitPrice || trade.exitPrice],
   ].filter(([from,to]) => from && to && Number(from) !== Number(to));
+  const exactTextFor = (key) => trade.userPriceText?.[key] || (trade[key] ? String(trade[key]) : null);
   const exactify = (value) => {
     if (typeof value !== "string") return value;
     let text = value;
     for (const [from,to] of exactPairs) {
-      for (const variant of [String(from), Number(from).toFixed(5), Number(from).toFixed(3)]) {
-        text = text.split(variant).join(String(to));
-      }
+      const variants = new Set([String(from), Number(from).toFixed(5), Number(from).toFixed(4), Number(from).toFixed(3), Number(from).toFixed(2)]);
+      for (const variant of variants) text = text.replace(new RegExp(`(?<![0-9.])${variant.replace(".", "\\.")}(?![0-9])`, "g"), String(to));
+    }
+    // Context-labelled user prices are exact even when snapped value was not
+    // present in chartGeometry (analysis/coachAdvice/entry-comparison text).
+    const labelled = [
+      [/(\b(?:your|the)?\s*(?:sell|buy)?\s*entry(?: price)?(?: was| at| is|:)?\s*)(\d+(?:\.\d+)?)/gi, "entryPrice"],
+      [/(\bentered at\s*)(\d+(?:\.\d+)?)/gi, "entryPrice"],
+      [/(\b(?:your\s*)?stop(?: loss)?(?: was| at| is|:)?\s*)(\d+(?:\.\d+)?)/gi, "stopLoss"],
+      [/(\b(?:your\s*)?take profit(?: was| at| is|:)?\s*)(\d+(?:\.\d+)?)/gi, "takeProfit"],
+      [/(\b(?:your\s*)?target(?: was| at| is|:)?\s*)(\d+(?:\.\d+)?)/gi, "takeProfit"],
+      [/(\b(?:your\s*)?exit(?: price)?(?: was| at| is|:)?\s*)(\d+(?:\.\d+)?)/gi, "exitPrice"],
+      [/(\bexited at\s*)(\d+(?:\.\d+)?)/gi, "exitPrice"],
+    ];
+    for (const [regex,key] of labelled) {
+      const exact = exactTextFor(key);
+      if (exact) text = text.replace(regex, (m,prefix,price) => Math.abs(Number(price)-Number(trade[key])) <= Math.max(Number(trade[key])*0.002, 0.002) ? `${prefix}${exact}` : m);
+    }
+    if (trade.exitPrice) {
+      const exactExit = exactTextFor("exitPrice");
+      text = text.replace(/\bPrice is now\s+\d+(?:\.\d+)?/gi, `Result price (your exit) is ${exactExit}`);
     }
     return text;
+  };
+  const exactifyDeep = (value, key = "") => {
+    if (["coachPrices","entry1","entry2","entry3","narrativeLock","selectorDiagnostics","diagnostics","userPriceText","displayPrices","structuredTrade","tradeMetrics"].includes(key)) return value;
+    if (typeof value === "string") return exactify(value);
+    if (Array.isArray(value)) return value.map((item) => exactifyDeep(item, key));
+    if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, exactifyDeep(v,k)]));
+    return value;
   };
   out.strengths = cleanList(feedback.strengths, structured.strengths);
   out.weaknesses = cleanList(feedback.weaknesses, structured.weaknesses);
@@ -243,15 +275,18 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null) {
       exit: trade.exitPrice ?? feedback.chartGeometry.trade.exit,
       userPrices: structured.metrics?.userPrices || null,
       userPriceText: structured.metrics?.userPriceText || null,
-      coachPrices: { entryPrice: geometryTrade.entry ?? null, stopLoss: geometryTrade.stop ?? null, takeProfit: geometryTrade.targets?.[0] ?? null },
+      coachPrices: null, // snapped chart-read prices are internal only; never a display source
     }};
   }
   if (isObject(feedback.riskManagement) && typeof feedback.riskManagement.summary === "string" && contradictsStructured(feedback.riskManagement.summary, trade)) {
     out.riskManagement = { ...feedback.riskManagement, summary: structured.strengths[0] || structured.weaknesses[0] || feedback.riskManagement.summary };
   }
-  out.structuredTrade = trade;
-  out.tradeMetrics = structured.metrics;
-  return out;
+  const deep = exactifyDeep(out);
+  deep.structuredTrade = trade;
+  deep.tradeMetrics = structured.metrics;
+  deep.displayPrices = structured.metrics?.userPriceText || null;
+  deep.displayPriceSource = "user_entered_exact";
+  return deep;
 }
 
 const NO_MISTAKE_TITLES = new Set([
@@ -391,14 +426,14 @@ export function buildChartRead({ facts = {}, finalFeedback = {}, structuredTrade
   else if (support) location = `Nearest support below is ${support}; a hold/retest there matters more than chasing price.`;
   else if (entries.length) location = `Planned entry area: ${areaText(entries[0])}. Wait for price to reach it and confirm.`;
   if (structuredTrade?.entryPrice && (support || resistance)) {
-    location += ` Your ${structuredTrade.direction || "trade"} entry was ${structuredTrade.entryPrice}.`;
+    location += ` Your ${structuredTrade.direction || "trade"} entry was ${structuredTrade.userPriceText?.entryPrice || structuredTrade.entryPrice}.`;
   }
 
   const metrics = structuredTradeMetrics(structuredTrade);
   const lastCandles =
     cleanText(facts.lastCandles) ||
     (metrics?.outcome === "loss" && metrics.exitNearStop
-      ? `Exit at ${metrics.exitPrice} was close to your stop at ${metrics.stopLoss}; the lesson is entry location/confirmation, not widening the stop.`
+      ? `Exit at ${metrics.userPriceText?.exitPrice || metrics.exitPrice} was close to your stop at ${metrics.userPriceText?.stopLoss || metrics.stopLoss}; the lesson is entry location/confirmation, not widening the stop.`
       : structuredTrade?.outcome === "loss"
         ? "This was a losing trade, so judge the entry location and confirmation, not the outcome alone."
         : "Judge the last candles by whether they confirm at a level, not by one candle alone.");
@@ -406,6 +441,8 @@ export function buildChartRead({ facts = {}, finalFeedback = {}, structuredTrade
   return {
     trend, support, resistance, location, lastCandles, currentPrice,
     resultPrice: structuredTrade?.exitPrice || null,
+    displayCurrentPrice: structuredTrade?.exitPrice ? (structuredTrade.userPriceText?.exitPrice || String(structuredTrade.exitPrice)) : (currentPrice ? String(currentPrice) : null),
+    displayResultPrice: structuredTrade?.exitPrice ? (structuredTrade.userPriceText?.exitPrice || String(structuredTrade.exitPrice)) : null,
     resultPriceSource: structuredTrade?.exitPrice ? "user_exit" : "chart_current",
     supportPrice: supportArea?.price ?? null,
     resistancePrice: resistanceArea?.price ?? null,
@@ -473,7 +510,9 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
     tradeMetrics: structured.metrics,
     userPrices: structured.metrics?.userPrices || null,
     userPriceText: structured.metrics?.userPriceText || null,
-    coachPrices: finalFeedback.chartGeometry?.trade?.coachPrices || null,
+    coachPrices: null,
+    displayPrices: structured.metrics?.userPriceText || null,
+    displayPriceSource: "user_entered_exact",
     structuredFeedback: { strengths: structured.strengths, weaknesses: structured.weaknesses },
     topMistake,
     structuredTrade: structuredTrade?.hasAny ? structuredTrade : null,
@@ -519,7 +558,7 @@ export function buildAnnotationPayload({ chartOverlay = null, finalFeedback = {}
     imageHeight: chartOverlay?.imageHeight ?? null,
     zones,
     entry: structuredTrade?.entryPrice
-      ? { price: structuredTrade.entryPrice, direction: structuredTrade.direction, label: `${structuredTrade.direction || "trade"} entry ${structuredTrade.entryPrice}` }
+      ? { price: structuredTrade.entryPrice, direction: structuredTrade.direction, label: `${structuredTrade.direction || "trade"} entry ${structuredTrade.userPriceText?.entryPrice || structuredTrade.entryPrice}` }
       : zones.find((zone) => zone.kind === "entry_area") || null,
     mistake: topMistake ? { title: topMistake.title, label: `Mistake to fix: ${topMistake.title}` } : null,
     fix: oneNextAction || null,
