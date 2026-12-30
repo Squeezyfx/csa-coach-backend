@@ -106,6 +106,7 @@ import { entrySelectionDirection, alignedMarketState } from "./review-direction.
 import { slimResponseEnabled, toClientResponse, toJournalRecord } from "./client-response.js";
 import { parseStructuredTrade, structuredTradeSummary, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
 import { sanitizeJournalNoteUpdate, plainJournalError } from "./journal-notes.js";
+import { performanceContext, createPerformanceCollector, recordStage, recordAiCall, summarizePerformance } from "./performance-timing.js";
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 
@@ -209,8 +210,14 @@ async function runVisionModel({
   claudeModel = CLAUDE_MODEL,
   temperature = 0,
   imageDetail = "high",
+  label = "vision",
 }) {
   const provider = getActiveAiProvider();
+  const aiStartedAt = Date.now();
+  const finishAi = (result) => {
+    recordAiCall({ label, provider, model: result.model, elapsedMs: Date.now() - aiStartedAt, maxTokens, promptChars: String(systemPrompt || "").length + String(userText || "").length, imageKb: Math.round(String(imageBase64 || "").length * 0.75 / 1024) });
+    return result;
+  };
 
   if (provider === "claude") {
     if (!anthropic) {
@@ -260,12 +267,12 @@ async function runVisionModel({
       }
     }
 
-    return {
+    return finishAi({
       provider,
       model: claudeModel,
       text: getAnthropicText(response),
       raw: response,
-    };
+    });
   }
 
   if (!openai) {
@@ -298,12 +305,12 @@ async function runVisionModel({
     temperature,
   });
 
-  return {
+  return finishAi({
     provider,
     model: openaiModel,
     text: response.output_text || "",
     raw: response,
-  };
+  });
 }
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
@@ -2027,19 +2034,10 @@ function csaElapsedMs(startedAt) {
 }
 
 function csaTimingLog(stage, startedAt, extra = {}, collector = null) {
-  const elapsedMs = csaElapsedMs(startedAt);
-  if (collector && typeof collector === "object") collector[stage] = (collector[stage] || 0) + elapsedMs;
-  console.log("CSA PERFORMANCE:", { buildId: CSA_BUILD_ID, stage, elapsedMs, ...extra });
-  return elapsedMs;
+  return recordStage(collector && collector.stages ? collector : performanceContext.getStore(), stage, startedAt, extra);
 }
 function csaTimingSummary(collector, totalStartedAt, extra = {}) {
-  const stages = { ...(collector || {}) };
-  const aiMs = ["chart_validation","full_visual_review_initial","focused_framework_price_map","full_visual_review_resync_rerun","focused_framework_price_map_resync_rerun","focused_chart_native_entry_fallback","close_stacked_line_reader"].reduce((sum,k)=>sum+(stages[k]||0),0);
-  const marketMs = ["market_reference_fetch","final_visible_sync_initial"].reduce((sum,k)=>sum+(stages[k]||0),0);
-  const dbMs = ["auth_db","entitlement_db","strategy_db","journal_db"].reduce((sum,k)=>sum+(stages[k]||0),0);
-  const summary = { totalMs: csaElapsedMs(totalStartedAt), aiMs, marketMs, dbMs, stages, ...extra };
-  console.log("CSA PERFORMANCE SUMMARY:", JSON.stringify({ buildId: CSA_BUILD_ID, ...summary }));
-  return summary;
+  return summarizePerformance(collector && collector.stages ? collector : performanceContext.getStore(), extra);
 }
 // Short market-reference cache: historical cutoffs are immutable, live cutoffs
 // only reuse for 45s. Clone on read/write because downstream code mutates it.
@@ -5787,6 +5785,7 @@ async function detectChartContextFromImage({ imageBase64, mimeType, submittedIns
       mimeType,
       openaiModel: "gpt-4.1",
       claudeModel: CHART_VALIDATION_MODEL,
+      label: "chart_validation",
       temperature: 0,
       imageDetail: "high",
     });
@@ -9548,6 +9547,7 @@ Return exactly this JSON shape:
       maxTokens: VISUAL_REVIEW_MAX_TOKENS,
       openaiModel: "gpt-4.1-mini",
       claudeModel: VISUAL_REVIEW_MODEL,
+      label: "full_visual_review",
       temperature: 0,
       imageDetail: "high",
     });
@@ -32282,8 +32282,12 @@ async function reviewBeforeEntry({ req, chartDetection, candle, instrument, time
 }
 
 async function runChartReview(req, res) {
-  const performanceStages = {};
-  const requestStartedAt = csaNowMs();
+  if (!performanceContext.getStore()) {
+    const collector = createPerformanceCollector();
+    return performanceContext.run(collector, () => runChartReview(req, res));
+  }
+  const performanceStages = performanceContext.getStore();
+  const requestStartedAt = performanceStages.startedAt;
   try {
     const replay = req.entryPlanReplay || null;
     const benchmarkDryRun = replay ? true : isAuthorizedBenchmarkDryRun(req);
@@ -32440,7 +32444,7 @@ async function runChartReview(req, res) {
 
     const totalAnalysisStartedAt = requestStartedAt;
 
-    console.log("CSA PERFORMANCE CONFIG:", {
+    console.log(`CSA PERFORMANCE CONFIG ${JSON.stringify({
       buildId: CSA_BUILD_ID,
       focusedPriceMode:
         "independent_line_labels_then_server_mapping",
@@ -32454,7 +32458,7 @@ async function runChartReview(req, res) {
         "price_scale_and_wick_mapping_parallel",
       selectorRulesChanged: false,
       fibRulesChanged: false,
-    });
+    })}`);
 
     const chartValidationStartedAt =
       csaNowMs();
@@ -35551,22 +35555,24 @@ ${(visualReview?.strategyMissingInformation || []).length
           timeframe,
           timezone: marketReference.timezone || resolvedTimezone,
         });
-        const before = found ? await replayAt(found.previous) : null;
+        const entryComparisonStartedAt = csaNowMs();
+        const side = analysisFacts.executedOrder.direction;
+        const start = found ? findApproachStart({ candles, index: found.index, side }) : null;
+        // Both deterministic replays are independent; running sequentially
+        // doubled market-reference work and was a major post-trade delay.
+        const [before, earlierResult] = found ? await Promise.all([
+          replayAt(found.previous),
+          start < found.index - 1 ? replayAt(candles[start]).catch((error) => { console.warn("[entry-comparison] earlier areas not checked:", error?.message || error); return null; }) : Promise.resolve(null),
+        ]) : [null, null];
+        csaTimingLog("entry_comparison_replays_parallel", entryComparisonStartedAt, { replayCount: earlierResult ? 2 : before ? 1 : 0 }, performanceStages);
         const plan = before ? planFromReview(before.body) : null;
         let reached = null;
         let rejected = null;
         if (plan) {
-          const side = analysisFacts.executedOrder.direction;
-          const start = findApproachStart({ candles, index: found.index, side });
           rejected = rejectedBeyondZone({ candles, from: start, to: found.index, side, entry: placedEntry, audit: before.audit });
-          // A second run where the move began, for the areas price had gone through by the entry.
-          if (start < found.index - 1) {
-            try {
-              const earlier = planFromReview((await replayAt(candles[start])).body);
-              reached = reachedPlan({ candles, from: start, to: found.index, plan: earlier, side, entry: placedEntry });
-            } catch (error) {
-              console.warn("[entry-comparison] earlier areas not checked:", error?.message || error);
-            }
+          if (earlierResult) {
+            const earlier = planFromReview(earlierResult.body);
+            reached = reachedPlan({ candles, from: start, to: found.index, plan: earlier, side, entry: placedEntry });
           }
         }
         // Marked even when it cannot be made, so today's areas are not used to judge an earlier entry.
@@ -35604,7 +35610,7 @@ ${(visualReview?.strategyMissingInformation || []).length
               verdict: visualReview?.strategyVerdict || null,
             }
           : null,
-    }), structuredTrade);
+    }), structuredTrade, normalizedSymbol || submittedInstrument);
 
     analysis = finalFeedback.analysis;
 
@@ -35617,10 +35623,11 @@ ${(visualReview?.strategyMissingInformation || []).length
         ? "Entry"
         : entryWordForDirection(analysisFacts?.direction);
 
-    const dashboardFeedback = applyControlledFeedbackToDashboard(
+    const dashboardFeedback = reconcileStructuredTradeFeedback(applyControlledFeedbackToDashboard(
       legacyDashboardFeedback,
       finalFeedback
-    );
+    ), structuredTrade, normalizedSymbol || submittedInstrument);
+    visualReview = reconcileStructuredTradeFeedback(visualReview, structuredTrade, normalizedSymbol || submittedInstrument);
     const dashboardAliases = buildDashboardAliases(dashboardFeedback);
     const structureLabel =
       marketReference.profile?.structureLabel ||
@@ -35684,7 +35691,7 @@ ${(visualReview?.strategyMissingInformation || []).length
     } catch (error) {
       console.warn("[clean-chart] skipped:", error?.message || error);
     }
-    const beginnerSummary = buildBeginnerSummary({ finalFeedback, facts: analysisFacts, structuredTrade, chartOverlay });
+    const beginnerSummary = buildBeginnerSummary({ finalFeedback, facts: analysisFacts, structuredTrade, chartOverlay, symbol: normalizedSymbol || submittedInstrument });
     const responseBody = {
       success: true,
       beginnerSummary,

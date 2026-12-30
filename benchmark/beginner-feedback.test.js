@@ -222,3 +222,22 @@ test("round3 exact display deep, nested exit aliases win both EURUSD cases", asy
   assert.match(rec.analysis,/111\.62.*111\.73.*110\.92.*111\.19/);
   assert.equal(rec.entry1.levelText,"111.640"); // coach area untouched
 });
+
+test("round4 exact R/pips text and timing summary", async () => {
+  const { parseStructuredTrade, reconcileStructuredTradeFeedback } = await import("../beginner-feedback.js");
+  const aud = parseStructuredTrade({direction:"sell",outcome:"open_unknown",entryPrice:"111.62",stopLoss:"111.73",takeProfit:"110.92",exitPrice:"111.19"});
+  const rec = reconcileStructuredTradeFeedback({analysis:"Entry 111.616 stop 111.717 target 110.879 reward:risk 7.3. In profit by 43 pips (4.2R)."}, aud, "AUDJPY");
+  assert.match(rec.analysis, /111\.62/); assert.match(rec.analysis, /6\.36 times your risk/);
+  assert.match(rec.analysis, /\+43 pips \(\+3\.91R\)/); assert.doesNotMatch(rec.analysis, /111\.616|7\.3/);
+  const eur = parseStructuredTrade({direction:"sell",outcome:"open",entry:"1.1359",sl:"1.1383",exit:"1.12408"});
+  const er = reconcileStructuredTradeFeedback({analysis:"Price is now 1.13354. In profit by 22.2 pips (0.8R)."}, eur, "EURUSD");
+  assert.match(er.analysis, /118\.2 pips \(\+4\.92R\)/);
+  const perf = await import("../performance-timing.js");
+  const collector = perf.createPerformanceCollector();
+  await perf.performanceContext.run(collector, async () => {
+    perf.recordStage(collector, "market_reference_fetch", Date.now()-5);
+    perf.recordAiCall({label:"chart_validation", elapsedMs:12});
+  });
+  const summary = perf.summarizePerformance(collector);
+  assert.equal(summary.aiCallCount, 1); assert.equal(summary.aiMs, 12); assert.ok(summary.marketMs >= 5);
+});

@@ -121,8 +121,8 @@ export function structuredTradeMetrics(trade, symbol = "") {
   };
 }
 
-export function structuredTradeFeedback(trade) {
-  const m = structuredTradeMetrics(trade);
+export function structuredTradeFeedback(trade, symbol = "") {
+  const m = structuredTradeMetrics(trade, symbol);
   if (!m) return { strengths: [], weaknesses: [], nextSteps: [], metrics: null };
   const strengths = [];
   const weaknesses = [];
@@ -201,9 +201,9 @@ const sanitizeText = (text, trade, feedback) => {
  * Safety net: trader-typed structured levels must never be contradicted by
  * chart-marking language elsewhere in the feedback.
  */
-export function reconcileStructuredTradeFeedback(feedback = {}, trade = null) {
+export function reconcileStructuredTradeFeedback(feedback = {}, trade = null, symbol = "") {
   if (!trade?.hasAny || !isObject(feedback)) return feedback;
-  const structured = structuredTradeFeedback(trade);
+  const structured = structuredTradeFeedback(trade, symbol);
   const cleanList = (items, additions) => {
     const kept = (Array.isArray(items) ? items : []).map((item) => typeof item === "string" ? exactify(item) : item).filter((item) => !contradictsStructured(typeof item === "string" ? item : item?.title || item?.text || item?.summary, trade));
     for (const addition of additions) if (!kept.some((item) => cleanText(item).toLowerCase() === addition.toLowerCase())) kept.push(addition);
@@ -243,6 +243,18 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null) {
     if (trade.exitPrice) {
       const exactExit = exactTextFor("exitPrice");
       text = text.replace(/\bPrice is now\s+\d+(?:\.\d+)?/gi, `Result price (your exit) is ${exactExit}`);
+    }
+    const metrics = structured.metrics;
+    if (metrics?.rewardToRisk !== null && metrics?.rewardToRisk !== undefined) {
+      text = text.replace(/\b(reward(?::risk|[- ]to[- ]risk|[- ]risk)?\s*(?:is|was|:)?\s*)\d+(?:\.\d+)?\s*(?:x|times)?/gi, `$1${metrics.rewardToRisk} times your risk`);
+      text = text.replace(/\b(\d+(?:\.\d+)?)\s*(?:x|times)\s+(?:your\s+)?risk\b/gi, (m,v)=>Math.abs(Number(v)-metrics.rewardToRisk)>0.05?`${metrics.rewardToRisk} times your risk`:m);
+    }
+    if (metrics?.resultPips !== null && metrics?.resultPips !== undefined) {
+      const sign = metrics.resultPips > 0 ? "+" : "";
+      text = text.replace(/\b(?:in profit|against you)(?: by)?\s*[+-]?\d+(?:\.\d+)?\s*pips(?:\s*\([+-]?\d+(?:\.\d+)?R\))?/gi,
+        `${metrics.resultPips >= 0 ? "In profit" : "Against you"} by ${sign}${metrics.resultPips} pips${metrics.resultR !== null ? ` (${sign}${metrics.resultR}R)` : ""}`);
+      text = text.replace(/\([+-]?\d+(?:\.\d+)?\s*pips(?:,\s*[+-]?\d+(?:\.\d+)?R)?\)/gi,
+        `(${sign}${metrics.resultPips} pips${metrics.resultR !== null ? `, ${sign}${metrics.resultR}R` : ""})`);
     }
     return text;
   };
@@ -287,6 +299,11 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null) {
   deep.displayPrices = structured.metrics?.userPriceText || null;
   deep.displayPriceSource = "user_entered_exact";
   return deep;
+}
+
+export function exactifyStructuredFeedbackDeep(value, trade = null, symbol = "") {
+  if (!trade?.hasAny) return value;
+  return reconcileStructuredTradeFeedback(isObject(value) ? value : { value }, trade, symbol);
 }
 
 const NO_MISTAKE_TITLES = new Set([
@@ -450,12 +467,12 @@ export function buildChartRead({ facts = {}, finalFeedback = {}, structuredTrade
   };
 }
 
-export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = {}, structuredTrade = null, chartOverlay = null } = {}) {
-  const finalFeedback = reconcileStructuredTradeFeedback(rawFeedback, structuredTrade);
+export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = {}, structuredTrade = null, chartOverlay = null, symbol = "" } = {}) {
+  const finalFeedback = reconcileStructuredTradeFeedback(rawFeedback, structuredTrade, symbol || facts?.instrument || facts?.symbol || "");
   const scores = isObject(finalFeedback.scores) ? finalFeedback.scores : {};
   const overall = Number(scores.overall ?? finalFeedback.overallScore100 ?? finalFeedback.confidence);
   const overallScore100 = Number.isFinite(overall) ? Math.max(0, Math.min(100, Math.round(overall))) : null;
-  const metrics = structuredTradeMetrics(structuredTrade);
+  const metrics = structuredTradeMetrics(structuredTrade, symbol || facts?.instrument || facts?.symbol || "");
   const outcome = metrics?.derivedOutcome || structuredTrade?.outcome || facts?.trade?.outcome || "open";
   const weaknesses = Array.isArray(finalFeedback.weaknesses) ? finalFeedback.weaknesses : [];
   const topMistake = deriveTopMistake({
@@ -481,7 +498,7 @@ export function buildBeginnerSummary({ finalFeedback: rawFeedback = {}, facts = 
           ? "Setup looks structured — still wait for confirmation at the level."
           : "Review complete — one clear fix before the next trade.");
 
-  const structured = structuredTradeFeedback(structuredTrade);
+  const structured = structuredTradeFeedback(structuredTrade, symbol || facts?.instrument || facts?.symbol || "");
   const componentScores = {
     setup: Number(scores.setup ?? scores.setupQualityScore ?? finalFeedback.setupQualityScore),
     entry: Number(scores.entry ?? scores.entryAccuracyScore ?? finalFeedback.entryAccuracyScore),
