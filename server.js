@@ -209,7 +209,7 @@ async function runVisionModel(options) {
   const provider = getActiveAiProvider();
   const model = provider === "claude" ? (options.claudeModel || CLAUDE_MODEL) : (options.openaiModel || "gpt-4.1");
   const key = aiCallKey({ ...options, provider, model, label: options.label || "vision" });
-  return collector.aiGuard.run({ key, label: options.label || "vision", fn: () => runVisionModelOnce(options) });
+  return collector.aiGuard.run({ key, label: options.label || "vision", fn: () => runVisionModelOnce(options), isSuccessResponse: options.isSuccessResponse });
 }
 async function runVisionModelOnce({
   systemPrompt,
@@ -5639,6 +5639,7 @@ async function runChartValidationRescue({ imageBase64, mimeType }) {
       temperature: 0,
       imageDetail: "auto",
       label: "chart_validation",
+      isSuccessResponse: (r) => Boolean(extractJsonObject(r?.text || "")),
     });
 
     return extractJsonObject(response.text || "") || null;
@@ -5656,15 +5657,24 @@ async function readChartDetectionResponse(options, { singleValidation = false } 
     return value && typeof value === "object" && !Array.isArray(value) &&
       typeof value.isTradingChart === "boolean" ? value : null;
   };
-  let response = await runVisionModel({ ...options, maxTokens: 750 });
+  // Semantic success for the AI guard: only a usable parsed validation
+  // consumes the single chart_validation success slot. A malformed or
+  // max_tokens-truncated response is a genuine failure, so the one retry
+  // below is allowed instead of hitting AI_CALL_CAP (19cc9dc regression).
+  const isSuccessResponse = (r) => Boolean(decode(r));
+  let response = await runVisionModel({ ...options, maxTokens: 750, isSuccessResponse });
   let parsed = decode(response);
   let recovered = false;
-  if (!parsed && !singleValidation) {
-    // One retry only, on a malformed/incomplete response. Never turn a
-    // transport or JSON failure into a judgment about the uploaded image.
+  if (!parsed) {
+    // One retry only, on a malformed/incomplete response — including in
+    // structured single-validation mode, where "single" means one usable
+    // validation success (rescue/second opinion stays skipped), not one
+    // transport attempt. Never turn a transport or JSON failure into a
+    // judgment about the uploaded image.
     response = await runVisionModel({
       ...options,
       maxTokens: 1100,
+      isSuccessResponse,
       userText: options.userText + "\nReturn a complete compact JSON object. Keep notes brief. The previous response was incomplete or malformed.",
     });
     parsed = decode(response);
