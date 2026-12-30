@@ -104,7 +104,7 @@ import { typedDateAccepted, typedDateCandidate } from "./typed-date-rescue.js";
 import { phaseContexts } from "./phase-context.js";
 import { entrySelectionDirection, alignedMarketState } from "./review-direction.js";
 import { slimResponseEnabled, toClientResponse, toJournalRecord } from "./client-response.js";
-import { parseStructuredTrade, structuredTradeSummary, structuredTradeMetrics, isStructuredPostTrade, isStructuredPlannedTrade, isStructuredFastTrade, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
+import { parseStructuredTrade, structuredTradeSummary, structuredTradeMetrics, isStructuredPostTrade, isStructuredPlannedTrade, isStructuredFastTrade, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, normalizeJournalReview, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
 import { sanitizeJournalNoteUpdate, plainJournalError } from "./journal-notes.js";
 import { performanceContext, createPerformanceCollector, recordStage, recordAiCall, summarizePerformance } from "./performance-timing.js";
 import crypto from "crypto";
@@ -1450,7 +1450,9 @@ async function saveCompletedReview({
     const setupScore = Number(dashboardFeedback?.setupQualityScore || 0);
     const entryScore = Number(dashboardFeedback?.entryAccuracyScore || 0);
     const riskScore = Number(dashboardFeedback?.riskManagementScore || 0);
-    const overallScore = Math.round((setupScore + entryScore + riskScore) / 3);
+    const legacyOverallScore = Math.round((setupScore + entryScore + riskScore) / 3);
+    const canonicalScore = Number(beginnerSummary?.overallScore100);
+    const overallScore = Number.isFinite(canonicalScore) ? Math.max(0, Math.min(100, Math.round(canonicalScore))) : legacyOverallScore;
 
     const directionalBias =
       marketReference?.directionalBias?.bias ||
@@ -1477,7 +1479,7 @@ async function saveCompletedReview({
     });
     // Traders can read their own journal rows, so nothing about how the levels are found is stored in them.
     const slim = slimResponseEnabled();
-    const rawAiResponse = slim ? toJournalRecord(fullAiResponse) : fullAiResponse;
+    const rawAiResponse = normalizeJournalReview({ overall_score: overallScore, raw_ai_response: slim ? toJournalRecord(fullAiResponse) : fullAiResponse }).raw_ai_response;
 
     const reviewInsert = await supabaseAdmin
       .from("chart_reviews")
@@ -1591,9 +1593,7 @@ async function saveCompletedReview({
 
     if (usageInsert.error) throw usageInsert.error;
 
-    const mistakeItems = Array.isArray(dashboardFeedback?.aiMistakeDetectionHub)
-      ? dashboardFeedback.aiMistakeDetectionHub
-      : [];
+    const mistakeItems = rawAiResponse?.dashboard?.aiMistakeDetectionHub || rawAiResponse?.dashboard?.mistakes || [];
 
     if (mistakeItems.length) {
       const tagsResult = await supabaseAdmin
@@ -32066,10 +32066,11 @@ app.get("/journal-reviews", async (req, res) => {
     const { data, error } = await query;
     if (error) throw error;
 
-    const repeated = aggregateRepeatedMistakes(data || []);
+    const reviews = (data || []).map((review) => normalizeJournalReview(review));
+    const repeated = aggregateRepeatedMistakes(reviews);
     return res.json({
       success: true,
-      reviews: data || [],
+      reviews,
       repeatedMistakes: repeated.repeatedMistakes,
       repeatedMistakePills: repeated.repeatedMistakePills,
       topRepeatedMistake: repeated.topRepeatedMistake,

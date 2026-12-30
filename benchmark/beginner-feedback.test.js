@@ -341,3 +341,23 @@ test("structured planned trade uses planned pillars, not placed-order management
   assert.match(all, /already beyond your planned stop/);
   assert.ok(compilePillarItems(result.strengths).length >= 0);
 });
+
+test("journal canonical score/main match beginner summary response", async () => {
+  const { normalizeJournalReview, canonicalMistakeTitle } = await import("../beginner-feedback.js");
+  assert.equal(canonicalMistakeTitle("Entry may not fill"), "Entry not confirmed yet");
+  const row = normalizeJournalReview({
+    overall_score: 67,
+    raw_ai_response: {
+      beginnerSummary: { overallScore100: 71, topMistake: { title: "Entry not confirmed yet", severity: "REVIEW" } },
+      dashboard: { mistakes: [{ title: "Entry may not fill" }, { title: "Risk per trade unknown" }] },
+    },
+  });
+  assert.equal(row.overall_score, 71);
+  assert.equal(row.overallScore100, 71);
+  assert.equal(row.mainMistake, "Entry not confirmed yet");
+  assert.equal(row.topMistake.title, "Entry not confirmed yet");
+  assert.equal(row.raw_ai_response.dashboard.mistakes[0].title, "Entry not confirmed yet");
+  assert.equal(row.raw_ai_response.dashboard.mistakes.length, 2);
+  const pills = aggregateRepeatedMistakes([row]);
+  assert.equal(pills.repeatedMistakePills.find((p) => p.label === "Entry not confirmed yet").count, 1);
+});

@@ -438,7 +438,7 @@ export function canonicalMistakeTitle(title) {
   if (/no take profit|no target|reward (is )?unknown|target not (planned|provided|marked)/.test(low)) return "No take profit";
   if (/no stop loss|no stop\b|stop not (planned|provided|marked)/.test(low)) return "No stop loss";
   if (/risk per trade (is )?unknown|risk can'?t be checked|risk unknown|account balance|lot size/.test(low) && /risk/.test(low)) return "Risk per trade unknown";
-  if (/no trigger|no confirmation|not confirmed|entered too early|early entry|entry before|before price reached|no clear trigger/.test(low)) return "Entry not confirmed yet";
+  if (/no trigger|no confirmation|not confirmed|entered too early|early entry|entry before|before price reached|no clear trigger|entry may not fill|may not fill|fill (is )?not confirmed/.test(low)) return "Entry not confirmed yet";
   if (/against the trend|against trend/.test(low)) return "Against the trend";
   if (/stop.*(too tight|inside|too close)|tight stop/.test(low)) return "Stop inside a key level";
   if (/target (past|beyond|too far)|take profit.*beyond/.test(low)) return "Target past a key level";
@@ -786,8 +786,57 @@ export function mistakePillForTitle(title) {
   if (found) return { id: found[1], label: found[2] };
   return { id: clean.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "review", label: clean };
 }
+/**
+ * One canonical score/main mistake for response, saved journal and journal API.
+ * beginnerSummary is what the trader saw, so it wins over legacy dashboard
+ * averages/labels (pre-trade UI 71/"Entry not confirmed yet" must not become
+ * journal 67/"Entry may not fill"). Also repairs existing rows on read.
+ */
+export function normalizeJournalReview(review = {}) {
+  const raw = isObject(review?.raw_ai_response) ? review.raw_ai_response : {};
+  const summary = raw?.beginnerSummary || raw?.dashboard?.beginnerSummary || review?.beginnerSummary || null;
+  const scoreValue = Number(summary?.overallScore100 ?? review?.overallScore100);
+  const overallScore100 = Number.isFinite(scoreValue) ? Math.max(0, Math.min(100, Math.round(scoreValue))) : null;
+  const topTitle = canonicalMistakeTitle(mistakeTitle(summary?.topMistake || review?.topMistake || review?.mainMistake));
+  const topMistake = topTitle && !isNoMistakeTitle(topTitle)
+    ? { ...(isObject(summary?.topMistake) ? summary.topMistake : {}), title: topTitle, severity: cleanText(summary?.topMistake?.severity || "REVIEW").toUpperCase() || "REVIEW" }
+    : null;
+  const normalizedSummary = summary ? { ...summary, overallScore100: overallScore100 ?? summary.overallScore100 ?? null, topMistake: topMistake || summary.topMistake || null } : null;
+  const canonicalList = (items) => {
+    const mapped = (Array.isArray(items) ? items : [])
+      .map((item) => isObject(item) ? { ...item, title: canonicalMistakeTitle(mistakeTitle(item)) } : canonicalMistakeTitle(item))
+      .filter((item) => (typeof item === "string" ? item : item.title) && !isNoMistakeTitle(typeof item === "string" ? item : item.title));
+    const deduped = [...new Map(mapped.map((item) => [(typeof item === "string" ? item : item.title).toLowerCase(), item])).values()];
+    if (topMistake && !deduped.some((item) => (typeof item === "string" ? item : item.title) === topMistake.title)) deduped.unshift(topMistake);
+    else if (topMistake) {
+      const idx = deduped.findIndex((item) => (typeof item === "string" ? item : item.title) === topMistake.title);
+      if (idx > 0) deduped.unshift(deduped.splice(idx, 1)[0]);
+    }
+    return deduped;
+  };
+  const dashboard = isObject(raw.dashboard) ? {
+    ...raw.dashboard,
+    beginnerSummary: normalizedSummary || raw.dashboard.beginnerSummary || null,
+    mistakes: canonicalList(raw.dashboard.mistakes || raw.dashboard.mistakeHub || raw.dashboard.aiMistakeDetectionHub),
+    mistakeHub: canonicalList(raw.dashboard.mistakeHub || raw.dashboard.mistakes),
+    aiMistakeDetectionHub: canonicalList(raw.dashboard.aiMistakeDetectionHub || raw.dashboard.mistakes),
+    topMistake,
+    mainMistake: topMistake?.title || null,
+    overallScore100,
+  } : raw.dashboard;
+  return {
+    ...review,
+    overall_score: overallScore100 ?? review?.overall_score ?? null,
+    overallScore100: overallScore100 ?? review?.overallScore100 ?? null,
+    beginnerSummary: normalizedSummary,
+    topMistake,
+    mainMistake: topMistake?.title || null,
+    raw_ai_response: { ...raw, beginnerSummary: normalizedSummary, topMistake, mainMistake: topMistake?.title || null, overallScore100, dashboard },
+  };
+}
+
 export function aggregateRepeatedMistakes(reviews = []) {
-  const list = Array.isArray(reviews) ? reviews : [];
+  const list = (Array.isArray(reviews) ? reviews : []).map((review) => normalizeJournalReview(review));
   const totalReviews = list.length;
   const counts = new Map();
   for (const review of list) {
