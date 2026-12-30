@@ -104,7 +104,7 @@ import { typedDateAccepted, typedDateCandidate } from "./typed-date-rescue.js";
 import { phaseContexts } from "./phase-context.js";
 import { entrySelectionDirection, alignedMarketState } from "./review-direction.js";
 import { slimResponseEnabled, toClientResponse, toJournalRecord } from "./client-response.js";
-import { parseStructuredTrade, structuredTradeSummary, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
+import { parseStructuredTrade, structuredTradeSummary, structuredTradeMetrics, isStructuredPostTrade, ensureMistakeHub, buildBeginnerSummary, aggregateRepeatedMistakes, reconcileStructuredTradeFeedback } from "./beginner-feedback.js";
 import { sanitizeJournalNoteUpdate, plainJournalError } from "./journal-notes.js";
 import { performanceContext, createPerformanceCollector, recordStage, recordAiCall, summarizePerformance } from "./performance-timing.js";
 import crypto from "crypto";
@@ -5648,7 +5648,7 @@ async function runChartValidationRescue({ imageBase64, mimeType }) {
   }
 }
 
-async function readChartDetectionResponse(options) {
+async function readChartDetectionResponse(options, { singleValidation = false } = {}) {
   const decode = (response) => {
     if (response?.raw?.status === "incomplete" ||
         response?.raw?.stop_reason === "max_tokens") return null;
@@ -5659,7 +5659,7 @@ async function readChartDetectionResponse(options) {
   let response = await runVisionModel({ ...options, maxTokens: 750 });
   let parsed = decode(response);
   let recovered = false;
-  if (!parsed) {
+  if (!parsed && !singleValidation) {
     // One retry only, on a malformed/incomplete response. Never turn a
     // transport or JSON failure into a judgment about the uploaded image.
     response = await runVisionModel({
@@ -5704,7 +5704,7 @@ async function readChartHeaderOhlc({ imageBase64, mimeType }) {
   }
 }
 
-async function detectChartContextFromImage({ imageBase64, mimeType, submittedInstrument = "", selectedTimeframe = "", selectedDateText = "", analysisType = "post-trade" }) {
+async function detectChartContextFromImage({ imageBase64, mimeType, submittedInstrument = "", selectedTimeframe = "", selectedDateText = "", analysisType = "post-trade", singleValidation = false }) {
   const fallback = (reason) => ({
     ok: false,
     readError: true,
@@ -5765,7 +5765,7 @@ async function detectChartContextFromImage({ imageBase64, mimeType, submittedIns
       label: "chart_validation",
       temperature: 0,
       imageDetail: "auto",
-    });
+    }, { singleValidation });
 
     const { response } = detectionRead;
     let parsed = detectionRead.parsed;
@@ -5802,6 +5802,7 @@ async function detectChartContextFromImage({ imageBase64, mimeType, submittedIns
      * for weak/ambiguous evidence and genuine hard-reject cases.
      */
     const shouldTryRescue =
+      !singleValidation &&
       !modelMarkedValid &&
       (
         evidence.hardReject === true ||
@@ -27603,8 +27604,9 @@ function buildValidatedAnalysisFacts({
     .join(" ")
     .toLowerCase();
 
+  const structuredMetrics = structuredTradeMetrics(structuredTrade, submittedInstrument);
   const tradeOutcome =
-    structuredTrade?.outcome ||
+    structuredMetrics?.outcomeStatus ||
     (/stop(?:ped)? out|stop loss hit|lost|loss/.test(tradeOutcomeText)
       ? "loss"
       : /take profit|target hit|winner|profit/.test(tradeOutcomeText)
@@ -32338,6 +32340,10 @@ async function runChartReview(req, res) {
     const submittedNotes = [notes || userNotes || "", structuredTradeSummary(structuredTrade)].filter(Boolean).join("\n");
     let normalizedSymbol = normalizeSymbol(submittedInstrument);
     const mode = normalizeAnalysisType(analysisType);
+    // Structured post-trade: trader-typed direction/prices are authoritative,
+    // so extra vision readers (price map, focused fallback, close-stacked
+    // lines, native impulse) add ~30s without changing the user's trade.
+    const structuredPostTrade = isStructuredPostTrade(mode, structuredTrade);
     let selectedTimeframeProfile = getSupportedCsaTimeframeProfile(timeframe);
     const benchmarkAutoDetectContext =
       benchmarkDryRun &&
@@ -32440,7 +32446,7 @@ async function runChartReview(req, res) {
     const chartValidationStartedAt =
       csaNowMs();
 
-    let chartDetection = replay ? replay.chartDetection : await detectChartContextFromImage({ imageBase64, mimeType, submittedInstrument, selectedTimeframe: timeframe, selectedDateText, analysisType: mode });
+    let chartDetection = replay ? replay.chartDetection : await detectChartContextFromImage({ imageBase64, mimeType, submittedInstrument, selectedTimeframe: timeframe, selectedDateText, analysisType: mode, singleValidation: structuredPostTrade });
 
     csaTimingLog(
       "chart_validation",
@@ -34060,12 +34066,13 @@ async function runChartReview(req, res) {
         personalStrategySnapshot:
           selectedStrategy.snapshot,
       }),
-      benchmarkDiagnosticOnly
+      benchmarkDiagnosticOnly || structuredPostTrade
         ? Promise.resolve({
             ok: false,
             matches: [],
             independentlyReadLines: [],
-            reason: "Skipped in credit-saving benchmark diagnostic mode.",
+            reason: structuredPostTrade ? "Skipped for structured post-trade speed; trader-typed prices are authoritative." : "Skipped in credit-saving benchmark diagnostic mode.",
+            skippedForStructuredPostTrade: structuredPostTrade,
           })
         : extractVisibleFrameworkPriceMap({
         imageBase64,
@@ -34197,7 +34204,7 @@ async function runChartReview(req, res) {
         focusedChartNativeFallback,
         visibleCurrentWeekFrame,
       ] = await Promise.all([
-        (replay || providerOnlyForex || skipFocusedFallbackForCertifiedProvider || (providerInventoryAligned && !BENCHMARK_DRY_RUN_ENABLED))
+        (replay || structuredPostTrade || providerOnlyForex || skipFocusedFallbackForCertifiedProvider || (providerInventoryAligned && !BENCHMARK_DRY_RUN_ENABLED))
           ? Promise.resolve(visualReview?.chartNativeEntryFallback || null)
           : extractFocusedChartNativeEntryFallback({
           imageBase64,
@@ -35076,7 +35083,7 @@ async function runChartReview(req, res) {
     }
 
     const closeStackedLineStartedAt = csaNowMs();
-    const closeStackedLines = BENCHMARK_DRY_RUN_ENABLED && !replay
+    const closeStackedLines = BENCHMARK_DRY_RUN_ENABLED && !replay && !structuredPostTrade
       ? await readCloseStackedHorizontalLinesFromChart({
           imageBase64,
           mimeType,
@@ -35096,7 +35103,7 @@ async function runChartReview(req, res) {
       };
     }
 
-    csaTimingLog("close_stacked_line_reader", closeStackedLineStartedAt, { returned: closeStackedLines.length }, performanceStages);
+    csaTimingLog("close_stacked_line_reader", closeStackedLineStartedAt, { returned: closeStackedLines.length, skippedForStructuredPostTrade: structuredPostTrade }, performanceStages);
 
     visualReview =
       mergeDedicatedFrameworkPriceMapIntoVisualReview({
@@ -35146,11 +35153,11 @@ async function runChartReview(req, res) {
       chartDetection?.marketInventoryDiagnostics?.marketInventoryVerified === true;
 
     const chartNativeImpulse =
-      benchmarkDiagnosticOnly || skipImpulseForVerifiedInventory
+      benchmarkDiagnosticOnly || structuredPostTrade || skipImpulseForVerifiedInventory
         ? {
             usable: false,
-            source: benchmarkDiagnosticOnly ? "credit_saving_benchmark_diagnostic" : "provider_inventory_verified_skip",
-            reason: "Current-period inventory owns the Fib frame; extra impulse-mapping vision calls were skipped.",
+            source: benchmarkDiagnosticOnly ? "credit_saving_benchmark_diagnostic" : structuredPostTrade ? "structured_post_trade_skip" : "provider_inventory_verified_skip",
+            reason: structuredPostTrade ? "Structured post-trade: extra impulse-mapping vision calls were skipped for speed." : "Current-period inventory owns the Fib frame; extra impulse-mapping vision calls were skipped.",
           }
         : await extractChartNativeImpulseAnchors({
         imageBase64,

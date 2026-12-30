@@ -88,6 +88,11 @@ export function structuredTradeSummary(trade) {
 }
 
 
+export function isStructuredPostTrade(analysisType, trade) {
+  return cleanText(analysisType).toLowerCase() === "post-trade" &&
+    Boolean(trade?.direction && trade?.entryPrice && (trade?.stopLoss || trade?.takeProfit || trade?.exitPrice));
+}
+
 export function structuredTradeMetrics(trade, symbol = "") {
   if (!trade?.hasAny) return null;
   const { direction, outcome, entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit } = trade;
@@ -108,10 +113,13 @@ export function structuredTradeMetrics(trade, symbol = "") {
   const resultR = resultDistance !== null && riskDistance
     ? Math.round((resultDistance / riskDistance) * 100) / 100
     : null;
-  const derivedOutcome = outcome && outcome !== "open" ? outcome
-    : resultDistance === null ? "open"
-    : Math.abs(resultDistance) <= Math.max(entry * 0.0002, riskDistance ? riskDistance * 0.05 : 0) ? "breakeven"
-    : resultDistance > 0 ? "win" : "loss";
+  // Exact entry/exit prices are the source of truth: a stale or mistaken
+  // outcome selector (or the words "stop loss" in notes) must never turn a
+  // profitable exit into a loss, or vice versa.
+  const derivedOutcome = resultDistance !== null
+    ? Math.abs(resultDistance) <= Math.max(entry * 0.0002, riskDistance ? riskDistance * 0.05 : 0) ? "breakeven"
+      : resultDistance > 0 ? "win" : "loss"
+    : outcome && outcome !== "open" ? outcome : "open";
   const outcomeStatus = derivedOutcome === "win" ? "profit" : derivedOutcome;
   return {
     direction, outcome, entryPrice: entry, stopLoss: stop, takeProfit: target, exitPrice: exit,
@@ -163,7 +171,7 @@ export function structuredTradeFeedback(trade, symbol = "") {
   } else if (m.derivedOutcome === "win" && m.exitNearTarget) {
     strengths.push(`Trade management: You exited at ${px("exitPrice", m.exitPrice)}, close to your take profit at ${px("takeProfit", m.takeProfit)}, so the plan was followed through${m.resultR !== null ? ` (${m.resultR}R)` : ""}.`);
   } else if (m.outcome && m.outcome !== "open") {
-    const line = `Trade management: This ${m.direction || "trade"} closed as a ${m.outcome}${m.exitPrice ? ` at ${px("exitPrice", m.exitPrice)}` : ""}${m.resultR !== null ? ` (${m.resultR}R)` : ""}; compare the exit with your stop ${px("stopLoss", m.stopLoss) ?? "not provided"} and target ${px("takeProfit", m.takeProfit) ?? "not provided"}.`;
+    const line = `Trade management: This ${m.direction || "trade"} closed as a ${m.derivedOutcome}${m.exitPrice ? ` at ${px("exitPrice", m.exitPrice)}` : ""}${m.resultR !== null ? ` (${m.resultR}R)` : ""}; compare the exit with your stop ${px("stopLoss", m.stopLoss) ?? "not provided"} and target ${px("takeProfit", m.takeProfit) ?? "not provided"}.`;
     (m.derivedOutcome === "loss" ? weaknesses : strengths).push(line);
   } else if (m.exitPrice) {
     strengths.push(`Trade management: Exit recorded at ${px("exitPrice", m.exitPrice)}, so management can be reviewed against your stop and target.`);
@@ -241,13 +249,22 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null, sy
     ];
     for (const [regex,key] of labelled) {
       const exact = exactTextFor(key);
-      if (exact) text = text.replace(regex, (m,prefix,price) => Math.abs(Number(price)-Number(trade[key])) <= Math.max(Number(trade[key])*0.002, 0.002) ? `${prefix}${exact}` : m);
+      if (exact) text = text.replace(regex, (m,prefix,price,offset,full) => {
+        // Coach/framework/planned levels are not the trader's prices, even
+        // when close (e.g. coach stop 111.603 beside user stop 111.73).
+        if (/\b(?:coach|framework|planned)(?:'s)?\s*$/i.test(full.slice(Math.max(0, offset - 24), offset))) return m;
+        return Math.abs(Number(price)-Number(trade[key])) <= Math.max(Number(trade[key])*0.002, 0.002) ? `${prefix}${exact}` : m;
+      });
     }
     if (trade.exitPrice) {
       const exactExit = exactTextFor("exitPrice");
       text = text.replace(/\bPrice is now\s+\d+(?:\.\d+)?/gi, `Result price (your exit) is ${exactExit}`);
     }
     const metrics = structured.metrics;
+    if (metrics?.outcomeStatus) {
+      text = text.replace(/\b(Trade outcome:\s*)(?:win|loss|profit|breakeven|open(?: or unknown|_or_unknown)?)\b/gi, `$1${metrics.outcomeStatus}`);
+      text = text.replace(/\b(Outcome:\s*)(?:win|loss|profit|breakeven)\b/gi, `$1${metrics.outcomeStatus}`);
+    }
     if (metrics?.rewardToRisk !== null && metrics?.rewardToRisk !== undefined) {
       text = text.replace(/\b(reward(?::risk|[- ]to[- ]risk|[- ]risk)?\s*(?:is|was|:)?\s*)\d+(?:\.\d+)?\s*(?:x|times)?/gi, `$1${metrics.rewardToRisk} times your risk`);
       text = text.replace(/\b(\d+(?:\.\d+)?)\s*(?:x|times)\s+(?:your\s+)?risk\b/gi, (m,v)=>Math.abs(Number(v)-metrics.rewardToRisk)>0.05?`${metrics.rewardToRisk} times your risk`:m);
@@ -256,9 +273,16 @@ export function reconcileStructuredTradeFeedback(feedback = {}, trade = null, sy
       const sign = metrics.resultPips > 0 ? "+" : "";
       text = text.replace(/\b(?:in profit|against you)(?: by)?\s*[+-]?\d+(?:\.\d+)?\s*pips(?:\s*\([+-]?\d+(?:\.\d+)?R\))?/gi,
         `${metrics.resultPips >= 0 ? "In profit" : "Against you"} by ${sign}${metrics.resultPips} pips${metrics.resultR !== null ? ` (${sign}${metrics.resultR}R)` : ""}`);
-      text = text.replace(/\([+-]?\d+(?:\.\d+)?\s*pips(?:,\s*[+-]?\d+(?:\.\d+)?R)?\)/gi,
-        `(${sign}${metrics.resultPips} pips${metrics.resultR !== null ? `, ${sign}${metrics.resultR}R` : ""})`);
+      // Only result parentheticals are corrected. A stop-distance note such
+      // as "coach 111.603 (11 pips)" must not become the trade result.
+      text = text.split("\n").map((line) =>
+        /\b(?:outcome|result|in profit|against you|exit)\b/i.test(line)
+          ? line.replace(/\([+-]?\d+(?:\.\d+)?\s*pips(?:,\s*[+-]?\d+(?:\.\d+)?R)?\)/gi,
+              `(${sign}${metrics.resultPips} pips${metrics.resultR !== null ? `, ${sign}${metrics.resultR}R` : ""})`)
+          : line
+      ).join("\n");
     }
+    text = text.replace(/\brisk\s+risk\b/gi, "risk");
     return text;
   };
   const exactifyDeep = (value, key = "") => {

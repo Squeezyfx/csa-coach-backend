@@ -247,3 +247,29 @@ test("corrupted exit price is dropped, valid exit kept", () => {
   assert.equal(parseStructuredTrade({direction:"sell",entryPrice:1.1359,stopLoss:1.1383,exitPrice:0.5}).exitPrice, null);
   assert.equal(parseStructuredTrade({direction:"sell",entryPrice:1.1359,stopLoss:1.1383,exitPrice:1.12408}).exitPrice, 1.12408);
 });
+
+test("structured post-trade policy, outcome label, risk duplication and stop annotation", async () => {
+  const { isStructuredPostTrade, reconcileStructuredTradeFeedback, structuredTradeMetrics } = await import("../beginner-feedback.js");
+  const aud = parseStructuredTrade({direction:"sell",outcome:"loss",entryPrice:"111.62",stopLoss:"111.73",takeProfit:"110.92",exitPrice:"111.19"});
+  assert.equal(isStructuredPostTrade("post-trade", aud), true);
+  assert.equal(isStructuredPostTrade("pre-trade", aud), false);
+  assert.equal(isStructuredPostTrade("post-trade", parseStructuredTrade({direction:"sell"})), false);
+  // Exact exit wins over a mistaken loss selector.
+  assert.equal(structuredTradeMetrics(aud,"AUDJPY").outcomeStatus, "profit");
+  const rec = reconcileStructuredTradeFeedback({
+    analysis: [
+      "- Trade outcome: loss.",
+      "Your risk risk per trade is not recorded.",
+      "Stop loss: you 111.73 (11 pips) \u00b7 coach 111.603 (11 pips)",
+      "Coach stop 111.603 should stay a coach price.",
+      "Outcome: loss, exit at 111.19 (+43 pips, +3.91R).",
+    ].join("\n"),
+  }, aud, "AUDJPY");
+  assert.match(rec.analysis, /Trade outcome: profit/);
+  assert.doesNotMatch(rec.analysis, /risk risk|Trade outcome: loss/);
+  assert.match(rec.analysis, /coach 111\.603 \(11 pips\)/);
+  assert.match(rec.analysis, /Coach stop 111\.603/);
+  assert.match(rec.analysis, /Outcome: profit, exit at 111\.19 \(\+43 pips, \+3\.91R\)/);
+  const eur = parseStructuredTrade({direction:"sell",outcome:"open_unknown",entryPrice:"1.1359",stopLoss:"1.1383",exitPrice:"1.12408"});
+  assert.equal(structuredTradeMetrics(eur,"EURUSD").outcomeStatus, "profit");
+});

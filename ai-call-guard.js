@@ -3,9 +3,10 @@ import crypto from "node:crypto";
 // Per-request AI guard: identical prompts share one in-flight/completed call,
 // and expensive stages have hard caps. A second attempt is allowed only after
 // a genuine failure (throw/timeout), never after a successful response for
-// full_visual_review. Validation allows one rescue/second opinion (cap 2).
+// full_visual_review. Validation succeeds once only; a second attempt is
+// allowed only after a genuine failure, never as a rescue/second opinion.
 export const AI_CALL_CAPS = Object.freeze({
-  chart_validation: { maxAttempts: 2, maxSuccesses: 2 },
+  chart_validation: { maxAttempts: 2, maxSuccesses: 1 },
   full_visual_review: { maxAttempts: 2, maxSuccesses: 1 },
   chart_header: { maxAttempts: 2, maxSuccesses: 2 },
   vision: { maxAttempts: 6, maxSuccesses: 6 },
