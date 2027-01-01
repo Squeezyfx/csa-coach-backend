@@ -97,7 +97,7 @@ import { entryWordForDirection, relabelEntriesDeep, relabelCustomerText } from "
 import { liveClockDate, parseChartTimezoneLabel, alignCutoffToChartTimezone, staleClockCutoff, isFreshChartClock, rescueFutureChartDate, weekendReviewDate, closedWeekendFriday, weekendClockRule, matchesWeekClose, inferChartTimezoneFromLiveClock, liveCandleOpenTime, firstCandleOfDayGap, timezoneOffsetMinutesAt, dateBeforeFutureClock, liveClockConfirmsDate, correctChartDateYear } from "./chart-timezone.js";
 import { chartPriceFarFromFeed, pageDataMatchStatus, correctPriceSlipAgainstLiveCandle, sameInstrumentFromFeed } from "./feed-price-guard.js";
 import { assessTradePillars, compilePillarItems, buildPillarNextSteps, detectEntryTrigger, scoreFromSignals, scoreFromPlan, averageCandleRange } from "./trade-pillars.js";
-import { annotateMatchedLines, matchLinesToCompletedExtremes, lineSitsOnPeriodExtreme, lineReadsFromCandidateList, drawnLineEntryCredit, drawnLevelLines, sortDrawnLines, drawnLinesStrength, drawnLinesNotEntry, lineMarksArea, lineMatchTolerance, markChartFromFrameworkLines, markLinesOnAreas, markedAreasStrength, markedEntryNumbers, markedEntryStrength, matchedFrameworkAreas, creditedLinePrices, drawnLineCandidatesFromReads, withoutReplacedPeriodCandidates, requireLineEvidenceForMarked, supersedingDrawnLine, withoutAxisTickReads, withoutCreditedLineReferences } from "./marked-lines.js";
+import { annotateMatchedLines, matchLinesToCompletedExtremes, lineSitsOnPeriodExtreme, lineReadsFromCandidateList, drawnLineEntryCredit, drawnLevelLines, sortDrawnLines, drawnLinesStrength, drawnLinesNotEntry, lineMarksArea, lineMatchTolerance, markChartFromFrameworkLines, markLinesOnAreas, markedAreasStrength, markedEntryNumbers, markedEntryStrength, matchedFrameworkAreas, creditedLinePrices, drawnLineCandidatesFromReads, withoutReplacedPeriodCandidates, requireLineEvidenceForMarked, supersedingDrawnLine, withoutAxisTickReads, lineReadsNearPrice, withoutPriceLineReads, withoutCreditedLineReferences } from "./marked-lines.js";
 import { chooseLegFrame } from "./leg-frame.js";
 import { isOffScale, resolveOffScalePrice } from "./price-scale-check.js";
 import { typedDateAccepted, typedDateCandidate } from "./typed-date-rescue.js";
@@ -35242,6 +35242,24 @@ async function runChartReview(req, res) {
       }
     }
 
+    // A price misread by a little leaves TradingView's price line looking like a line the trader drew (GBPUSD H1,
+    // 1 Jan 2027), so a line beside the price gets the header read again and lines on that price are dropped.
+    // SECOND_PRICE_READ=off turns this off.
+    let priceLineClose = null;
+    if (String(process.env.SECOND_PRICE_READ || "on").trim().toLowerCase() !== "off" && !chartDetection?.hoveredCandleHeaderIgnored) {
+      const lastPrices = [chartDetection?.latestVisibleClose, chartDetection?.latestVisiblePrice];
+      const marketPrice = providerFinalClose(marketReference?.timeframeCandles || []);
+      if (lineReadsNearPrice(visualReview, { lastPrices, marketPrice })) {
+        priceLineClose = (await readChartHeaderOhlc({ imageBase64, mimeType }))?.close ?? null;
+        visualReview = withoutPriceLineReads(visualReview, priceLineClose);
+        console.log("[price-line] second price read for a line beside the price: " + JSON.stringify({
+          first: chartDetection?.latestVisibleClose ?? chartDetection?.latestVisiblePrice,
+          second: priceLineClose,
+          linesRemoved: visualReview?.priceLineReadsRemoved || 0,
+        }));
+      }
+    }
+
     // A line drawn within 0.05% of a completed period's high or low is that level (the trader's rule), so it is
     // matched here, once, and the marking, the entry candidates and the credit all follow from it. Not on a chart
     // with a trade on it, where a line may be the stop or the target. DRAWN_LINE_NEAR_LEVEL=off skips it.
@@ -35260,7 +35278,7 @@ async function runChartReview(req, res) {
             (candidate) => !isPrintedAxisTick(Number(candidate?.price), chartDetection?.priceAxisTicks)
           ),
           marketReference?.dailyLevels,
-          { lastPrices: [chartDetection?.latestVisibleClose, chartDetection?.latestVisiblePrice] }
+          { lastPrices: [chartDetection?.latestVisibleClose, chartDetection?.latestVisiblePrice, priceLineClose] }
         );
         if (withSecondReading.length > readCount) {
           console.log("[drawn-line] lines the line reader missed, taken from the candidate list: " +
@@ -35270,7 +35288,7 @@ async function runChartReview(req, res) {
       }
       const nearLevelReads = matchLinesToCompletedExtremes(visualReview?.visibleMarkedLevels, marketReference?.dailyLevels, {
         areas: marketReference?.csaAreas,
-        lastPrices: [chartDetection?.latestVisibleClose, chartDetection?.latestVisiblePrice],
+        lastPrices: [chartDetection?.latestVisibleClose, chartDetection?.latestVisiblePrice, priceLineClose],
       });
       if (nearLevelReads !== visualReview?.visibleMarkedLevels && Array.isArray(visualReview?.visibleMarkedLevels)) {
         console.log("[drawn-line] lines matched to a completed period's high or low: " + JSON.stringify(

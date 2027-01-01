@@ -646,3 +646,41 @@ export function withoutReplacedPeriodCandidates(listed = [], lineBuilt = []) {
     return price === null || !replaced.some((other) => Math.abs(other - price) <= other * SAME_PRICE);
   });
 }
+
+// TradingView's price line reads as a drawn line when the price was misread by a little (GBPUSD H1, 1 Jan 2027:
+// 1.26609 read for 1.26669, so the red line at 1.26669 was "a line you drew"). A line this close to the price but
+// not on it is the sign to read the price again.
+export function lineReadsNearPrice(visualReview = {}, { lastPrices = [], marketPrice = null, near = 0.001, same = 0.0002 } = {}) {
+  const read = (Array.isArray(lastPrices) ? lastPrices : []).map(positive).filter((price) => price !== null);
+  const references = positive(marketPrice) === null ? read : [...read, positive(marketPrice)];
+  const prices = [
+    ...(Array.isArray(visualReview?.visibleMarkedLevels) ? visualReview.visibleMarkedLevels : []),
+    ...(Array.isArray(visualReview?.visibleHorizontalLines) ? visualReview.visibleHorizontalLines : []),
+  ].map(readLinePrice);
+  for (const candidate of visualReview?.chartNativeEntryFallback?.candidates || []) {
+    if (candidate?.exactVisiblePrice === true && /\bline\b/i.test(String(candidate.structuralEvidence || ""))) prices.push(positive(candidate.price));
+  }
+  return prices.some((price) => price !== null &&
+    references.some((other) => Math.abs(price - other) <= other * near) &&
+    !read.some((other) => Math.abs(price - other) <= other * same));
+}
+
+// Removes the reads that sit on the price given: they are the chart's price line. Order lines stay.
+export function withoutPriceLineReads(visualReview = {}, price = null, same = 0.0002) {
+  const last = positive(price);
+  if (last === null) return visualReview;
+  let removed = 0;
+  const keep = (items) => {
+    if (!Array.isArray(items)) return items;
+    return items.filter((item) => {
+      const value = readLinePrice(item);
+      if (value === null || isOrderLine(item) || Math.abs(value - last) > last * same) return true;
+      removed += 1;
+      return false;
+    });
+  };
+  const visibleMarkedLevels = keep(visualReview?.visibleMarkedLevels);
+  const visibleHorizontalLines = keep(visualReview?.visibleHorizontalLines);
+  if (!removed) return visualReview;
+  return { ...visualReview, visibleMarkedLevels, visibleHorizontalLines, priceLineReadsRemoved: removed };
+}
