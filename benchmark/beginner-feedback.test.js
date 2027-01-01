@@ -94,7 +94,8 @@ test("client response and journal record keep beginner fields and overlay", () =
     secretEngineField: "drop me",
   });
   assert.equal(response.beginnerSummary.overallScore100, 50);
-  assert.equal(response.chartOverlay.status, "partial");
+  assert.equal(response.chartOverlay, undefined); // names the days the levels come from
+  assert.equal(response.chartRead, undefined);
   assert.equal(response.secretEngineField, undefined);
 
   const journal = toJournalRecord({
