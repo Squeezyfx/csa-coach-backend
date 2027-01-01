@@ -8,9 +8,10 @@ export function analyzeFramework({timeframe,cutoff,periodInventory=[],currentPri
   const frame=calendarFrame({timeframe,latestVisibleDate:cutoff,periodInventory,tradesOnWeekends});
   const complete=frame.currentPeriodFrameVerified;
   const verified=complete&&calendarMappingVerified&&["chart_verified","provider_aligned"].includes(authority);
-  const markedInventory=periodInventory.map(p=>({...p,partialPeriod:p.partialPeriod===true||p.date===mapping?.dates.at(-1)}));
+  // Cut on a market holiday, the last listed day is already finished, so no day counts as current.
+  const currentKey=mapping?.holidayCutoff?null:mapping?.dates.at(-1);
+  const markedInventory=periodInventory.map(p=>({...p,partialPeriod:p.partialPeriod===true||p.date===currentKey}));
   const bias=complete?resolveFrameworkBias({periodInventory:markedInventory,periodOpen,currentPrice}):null;
-  const currentKey=mapping?.dates.at(-1);
   const completedPeriods=periodInventory.filter(p=>p.date!==currentKey&&p.partialPeriod!==true&&p.periodLifecycle!=="in_progress");
   return {version:"1.0.0",mapping,frame,bias,completedPeriods,
     authority,brokerVerified:false,priceVerified:verified,

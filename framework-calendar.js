@@ -20,6 +20,16 @@ export function parseCalendarDate(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0,10)===text ? date : null;
 }
 const iso=date=>date.toISOString().slice(0,10);
+// Days the FX, index and commodity markets are shut every year. Their candles are already left out of the
+// inventory (server.js), so the calendar must not expect a day for them: on 1 Jan 2027 the week's frame waited
+// for a Friday row that could never exist, and no H1 review got an entry area. Crypto trades through them.
+// HOLIDAY_DAYS=keep restores the old behaviour.
+const MARKET_HOLIDAYS=new Set(["01-01","12-25"]);
+export function isMarketHoliday(date, {tradesOnWeekends=false}={}) {
+  if(tradesOnWeekends) return false;
+  if(String(globalThis.process?.env?.HOLIDAY_DAYS||"").trim().toLowerCase()==="keep") return false;
+  return MARKET_HOLIDAYS.has(String(date||"").slice(5,10));
+}
 export function calendarMapping(timeframe, cutoff, {tradesOnWeekends=false}={}) {
   const profile=frameworkProfile(timeframe), date=parseCalendarDate(cutoff);
   if(!profile || !date) return null;
@@ -33,7 +43,10 @@ export function calendarMapping(timeframe, cutoff, {tradesOnWeekends=false}={}) 
     // count is capped at 5. Crypto trades every day of the week, so its
     // weekend candles (Sat/Sun) need their own period keys too.
     const count=Math.min(tradesOnWeekends?7:5,((date.getUTCDay()+6)%7)+1);
-    for(let i=0;i<count;i++) dates.push(iso(new Date(+start+i*DAY)));
+    for(let i=0;i<count;i++) {
+      const day=iso(new Date(+start+i*DAY));
+      if(!isMarketHoliday(day,{tradesOnWeekends})) dates.push(day);
+    }
   } else if(profile.range==="month") {
     start=new Date(Date.UTC(year,month,1));
     // Include the opening partial week; its key is Monday, but candles
@@ -53,11 +66,15 @@ export function calendarMapping(timeframe, cutoff, {tradesOnWeekends=false}={}) 
     if(profile.unit==="quarter") for(let m=0;m<=month;m+=3) dates.push(iso(new Date(Date.UTC(year,m,1))));
     if(profile.unit==="year") for(let y=year-4;y<=year;y++) dates.push(iso(new Date(Date.UTC(y,0,1))));
   }
-  return {...profile,start:iso(start),cutoff:iso(date),dates};
+  // Cut on a holiday, no day is still forming: the last date listed is the previous, finished day.
+  const holidayCutoff=profile.range==="week" && isMarketHoliday(iso(date),{tradesOnWeekends});
+  return {...profile,start:iso(start),cutoff:iso(date),dates,holidayCutoff};
 }
 export function calendarFrame({timeframe,latestVisibleDate,periodInventory=[],tradesOnWeekends=false}={}) {
   const map=calendarMapping(timeframe,latestVisibleDate,{tradesOnWeekends});
-  const rows=Array.isArray(periodInventory)?periodInventory:[];
+  // A day row a chart read or a provider still returns for a holiday is not a trading day.
+  const rows=(Array.isArray(periodInventory)?periodInventory:[])
+    .filter(x=>!(map?.unit==="day" && isMarketHoliday(x?.date,{tradesOnWeekends})));
   const expectedDates=map?.dates || [], returnedDates=rows.map(x=>x?.date);
   const sequence=expectedDates.length>0 && rows.length===expectedDates.length &&
     expectedDates.every((date,i)=>date===returnedDates[i]);
