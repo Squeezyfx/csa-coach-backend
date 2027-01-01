@@ -56,3 +56,20 @@ test('actual server guard cannot fall through for any timeframe in customer or b
   }
  }
 });
+
+test('market holidays are not expected days, and cut on one the previous day is finished',()=>{
+ const week=['2026-12-28','2026-12-29','2026-12-30','2026-12-31'];
+ assert.deepEqual(calendarMapping('H1','2027-01-01').dates,week);
+ assert.equal(calendarMapping('H1','2027-01-01').holidayCutoff,true);
+ assert.deepEqual(calendarMapping('H1','2026-12-31').dates,week);
+ assert.equal(calendarMapping('H1','2026-12-31').holidayCutoff,false);
+ assert.deepEqual(calendarMapping('M15','2028-12-27').dates,['2028-12-26','2028-12-27']);
+ assert.equal(calendarMapping('H1','2027-01-01',{tradesOnWeekends:true}).dates.at(-1),'2027-01-01');
+ assert.deepEqual(calendarMapping('D1','2027-01-01').dates,['2027-01-01']);
+ const periodInventory=week.map((date,i)=>({date,high:1.28-i*.002,low:1.27-i*.002}));
+ const result=analyzeFramework({timeframe:'H1',cutoff:'2027-01-01',periodInventory,currentPrice:1.2667,periodOpen:1.279});
+ assert.equal(result.frame.currentPeriodFrameVerified,true);
+ assert.equal(result.completedPeriods.length,4);
+ // A row returned for the holiday itself is left out of the frame.
+ assert.equal(calendarFrame({timeframe:'H1',latestVisibleDate:'2027-01-01',periodInventory:[...periodInventory,{date:'2027-01-01',high:2,low:1}]}).currentPeriodHigh,1.28);
+});

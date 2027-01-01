@@ -39,7 +39,7 @@ import { buildDateCheck, describeDateCheck } from "./date-check.js";
 import { isPrintedAxisTick } from "./axis-ticks.js";
 import { dropImplausibleLines } from "./implausible-lines.js";
 import { findWickSweeps, wickThatSpent } from "./wick-sweep.js";
-import { resolveFrameworkBias, calendarMapping, newWeekWithoutCompletedDay, marketClosedForWeek, markIntradayOrder, standingFirstMoveLevel } from "./framework-calendar.js";
+import { resolveFrameworkBias, calendarMapping, newWeekWithoutCompletedDay, marketClosedForWeek, markIntradayOrder, standingFirstMoveLevel, isMarketHoliday } from "./framework-calendar.js";
 import { analyzeFramework, evaluateFrameworkCandidate, selectFrameworkEntries } from "./shared-analysis-engine.js";
 import express from "express";
 import { providerSymbol, validateProviderMetadata, classifyProviderError, assessChartDataMatch, clearRejectedProviderData, shouldRetainProviderPeriods, isCryptoSymbol } from "./market-data-matching.js";
@@ -21203,6 +21203,9 @@ function applyCurrentFrameworkPeriodLifecycle({
   const currentComplete = typeof explicitlyComplete === "boolean"
     ? explicitlyComplete
     : isFrameworkPeriodCompleteAtCutoff({ cutoffDateTime, profile });
+  // Cut on a market holiday, no day is still forming: the last row is the previous day, and it is closed.
+  const holidayCutoff = ["M1", "M5", "M15", "M30", "H1"].includes(String(timeframe).toUpperCase()) &&
+    isMarketHoliday(cutoffDate, { tradesOnWeekends });
 
   return inventory.map((period, index) => {
     const isCurrentPeriod = Boolean(
@@ -21215,7 +21218,7 @@ function applyCurrentFrameworkPeriodLifecycle({
       String(period?.date || "") < String(cutoffDate || "");
     const inheritedPartial = period?.partialPeriod === true && !calendarDayClosed;
     const inProgress = inheritedPartial || (
-      currentComplete !== true && isCurrentPeriod
+      !holidayCutoff && currentComplete !== true && isCurrentPeriod
     );
     return {
       ...period,
