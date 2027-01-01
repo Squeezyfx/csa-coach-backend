@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dropImpossibleHeader, replaceMisreadClose } from "../candle-alignment.js";
+import { dropImpossibleHeader, replaceMisreadClose, replaceFarHeaderRead } from "../candle-alignment.js";
 import { assessChartDataMatch } from "../market-data-matching.js";
 
 // GBPUSD H1, 10 Dec 2026: the reader's low (1.30397) sat above its close (1.30395).
@@ -92,4 +92,30 @@ test("the server blanks the header before it is compared with market data", () =
   const replaced = server.indexOf("replaceMisreadClose({", at);
   assert.ok(replaced > at && replaced < server.indexOf("chartDataMatch = assessChartDataMatch({"));
   assert.match(server, /process\.env\.MISREAD_CLOSE/);
+});
+
+// GBPUSD H1, 1 Jan 2027: 1.2691 read for 1.26669, with open, high and low that do not contradict it.
+const far = { latestVisibleClose: 1.2691, latestVisiblePrice: 1.2691, latestVisiblePriceConfidence: "high" };
+const again = { open: 1.26674, high: 1.26692, low: 1.26656, close: 1.26669 };
+
+test("a second read that agrees with market data replaces a far price", () => {
+  const out = replaceFarHeaderRead({ detection: far, header: again, providerClose: 1.26628, tolerance: 0.0018 });
+  assert.equal(out.latestVisibleClose, 1.26669);
+  assert.equal(out.latestVisiblePrice, 1.26669);
+  assert.equal(out.latestVisibleHigh, 1.26692);
+  assert.deepEqual(out.farHeaderReplaced, { read: 1.2691, used: 1.26669, market: 1.26628 });
+  assert.equal(far.latestVisibleClose, 1.2691);
+});
+
+test("the first read stays when the second is no better, inconsistent or missing", () => {
+  const args = { detection: far, providerClose: 1.26628, tolerance: 0.0018 };
+  assert.equal(replaceFarHeaderRead({ ...args, header: { ...again, high: 1.2695, close: 1.2691 } }), null);
+  assert.equal(replaceFarHeaderRead({ ...args, header: { ...again, high: 1.2665 } }), null);
+  assert.equal(replaceFarHeaderRead({ ...args, header: null }), null);
+  assert.equal(replaceFarHeaderRead({ ...args, header: again, detection: { latestVisibleClose: 1.2665 } }), null);
+});
+
+test("the server takes the second read only for a far price with no price line or older candle behind it", () => {
+  const server = readFileSync(new URL("../server.js", import.meta.url), "utf8");
+  assert.match(server, /headerFarFromProvider && !headerOnPriceLine && !hoveredCandle[\s\S]{0,900}SECOND_PRICE_READ[\s\S]{0,300}replaceFarHeaderRead\(/);
 });

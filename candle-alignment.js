@@ -641,3 +641,35 @@ export function candleSlotFromClock(clock, intervalMinutes) {
 function normalizeCandleDatetime(value = "") {
   return String(value || "").trim().replace("T", " ").slice(0, 19);
 }
+
+/**
+ * The close was read wrongly while open, high and low still look consistent, so nothing above catches it
+ * (GBPUSD H1, 1 Jan 2027: 1.2691 read for 1.26669). The wrong price then let the chart's own price line pass as a
+ * line the trader drew. When the first read is far from the newest market close, the header is read a second
+ * time; that read is taken only if it agrees with market data and with itself. Returns the corrected detection,
+ * or null to leave things as they are.
+ */
+export function replaceFarHeaderRead({ detection, header = null, providerClose = null, tolerance = 0 } = {}) {
+  const first = num(detection?.latestVisibleClose ?? detection?.latestVisiblePrice);
+  const market = num(providerClose);
+  const open = num(header?.open);
+  const high = num(header?.high);
+  const low = num(header?.low);
+  const close = num(header?.close);
+  if (![first, market, open, high, low, close].every((v) => v !== null && v > 0)) return null;
+  if (!(tolerance > 0)) return null;
+  const slack = high * 1e-9;
+  if (high < Math.max(open, close) - slack || low > Math.min(open, close) + slack) return null;
+  if (Math.abs(first - market) <= tolerance || Math.abs(close - market) > tolerance) return null;
+  return {
+    ...detection,
+    latestVisibleOpen: open,
+    latestVisibleHigh: high,
+    latestVisibleLow: low,
+    latestVisibleClose: close,
+    latestVisiblePrice: close,
+    latestVisiblePriceConfidence: "medium",
+    latestVisiblePriceSource: "second_header_read",
+    farHeaderReplaced: { read: first, used: close, market },
+  };
+}

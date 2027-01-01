@@ -33,7 +33,7 @@ import {
   describeAccount,
 } from "./indicator-access.js";
 import { analyseFrameworkEntries, toProviderInventoryRows, toProviderFrameFields, supplementLivePeriod } from "./framework-periods.js";
-import { visibleOhlcFromDetection, ohlcAligned, findOhlcAlignedCandle, pickAlignedCandle, reconcileChartDataMatch, reconcileWithHeaderFeedOffset, verifyFeedPastCutoff, intervalToMinutes, locateFinalVisibleCandle, FINAL_VISIBLE_LOOKBACK_DAYS, dropImpossibleHeader, replaceMisreadClose } from "./candle-alignment.js";
+import { visibleOhlcFromDetection, ohlcAligned, findOhlcAlignedCandle, pickAlignedCandle, reconcileChartDataMatch, reconcileWithHeaderFeedOffset, verifyFeedPastCutoff, intervalToMinutes, locateFinalVisibleCandle, FINAL_VISIBLE_LOOKBACK_DAYS, dropImpossibleHeader, replaceMisreadClose, replaceFarHeaderRead } from "./candle-alignment.js";
 import { periodCompleteAtCutoff } from "./period-completion.js";
 import { buildDateCheck, describeDateCheck } from "./date-check.js";
 import { isPrintedAxisTick } from "./axis-ticks.js";
@@ -33431,6 +33431,20 @@ async function runChartReview(req, res) {
           providerNewestClose,
           tolerance: Math.max(approvedTolerance, providerNewestClose * 0.0002),
         });
+        // A misread price makes the chart's own price line look like a line the trader drew (GBPUSD H1,
+        // 1 Jan 2027), so the header is read once more. SECOND_PRICE_READ=off turns this off.
+        if (String(process.env.SECOND_PRICE_READ || "on").trim().toLowerCase() !== "off") {
+          const corrected = replaceFarHeaderRead({
+            detection: chartDetection,
+            header: await readChartHeaderOhlc({ imageBase64, mimeType }),
+            providerClose: providerNewestClose,
+            tolerance: approvedTolerance * 3,
+          });
+          if (corrected) {
+            console.warn("[chart-header] second read of the price used: " + JSON.stringify(corrected.farHeaderReplaced));
+            chartDetection = corrected;
+          }
+        }
       }
       if (hoveredCandle) {
         console.warn("Chart header read an older candle (mouse over chart); ignoring its price:", {

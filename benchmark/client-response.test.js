@@ -74,3 +74,17 @@ test("the server uses it for both replies and the journal, with an off switch an
   assert.match(server, /key_areas_of_interest: slim \? \[\] : keyAreas/);
   assert.doesNotMatch(server, /setup review completed using \$\{structureLabel\}/);
 });
+
+test("the drawing boxes and chart levels, which name days, are left out everywhere", () => {
+  const summary = {
+    verdictLabel: "Plan check",
+    annotations: { zones: [{ label: "HIGH Tuesday 29 Dec 1.28058" }] },
+    chartRead: { zones: [{ label: "Tuesday high" }] },
+  };
+  const reply = { success: true, beginnerSummary: summary, chartRead: summary.chartRead, chartOverlay: { elements: [{ label: "Monday low" }] }, finalFeedback: { beginnerSummary: summary }, dashboard: { beginnerSummary: summary } };
+  for (const slim of [toClientResponse(reply), toJournalRecord(reply)]) {
+    assert.doesNotMatch(JSON.stringify(slim), /monday|tuesday|annotations|chartRead|chartOverlay/i);
+    assert.equal(slim.beginnerSummary.verdictLabel, "Plan check");
+  }
+  assert.ok(summary.annotations); // the full response is not changed
+});

@@ -47,10 +47,20 @@ const FEEDBACK_KEYS = [
   "strengths", "whatYouDidWell", "weaknesses", "whatCostYouProfit",
   "mistakes", "mistakeHub", "mistakeDetectionHub", "aiMistakeDetectionHub",
   "beginnerSummary", "verdictLabel", "overallScore100", "oneNextAction",
-  "chartRead", "topMistake", "structuredTrade",
+  "topMistake", "structuredTrade",
 ];
 
 const DASHBOARD_KEYS = [...SCORE_KEYS, ...FEEDBACK_KEYS];
+
+// The summary's drawing boxes and chart levels name the days they come from, and the page shows neither
+// (1 Jan 2027). chartOverlay and chartRead are left off the lists above for the same reason.
+const withoutWorkings = (out) => {
+  if (isObject(out?.beginnerSummary)) {
+    const { annotations, chartRead, ...summary } = out.beginnerSummary;
+    out.beginnerSummary = summary;
+  }
+  return out;
+};
 
 const RESPONSE_KEYS = [
   "success", "analysisStopped", "errorType", "error", "message", "details",
@@ -59,7 +69,7 @@ const RESPONSE_KEYS = [
   "analysisFramework", "selectedStrategy", "strategyAssessment",
   "detectedPair", "detectedTimeframe", "detectedLatestVisibleDate", "finalDateUsed",
   "chartContextStatus", "contextStatus", "chartContextSummary",
-  "analysis", "summary", "coachAdvice", "todaysLesson", "riskComment", "cleanChart", "chartOverlay",
+  "analysis", "summary", "coachAdvice", "todaysLesson", "riskComment", "cleanChart",
   "starterRestricted", "lockedFeatures", "upgradeMessage",
   ...SCORE_KEYS,
   ...FEEDBACK_KEYS,
@@ -67,7 +77,7 @@ const RESPONSE_KEYS = [
 
 const slimDashboard = (dashboard) => {
   if (!isObject(dashboard)) return dashboard ?? null;
-  const out = pick(dashboard, DASHBOARD_KEYS);
+  const out = withoutWorkings(pick(dashboard, DASHBOARD_KEYS));
   for (const key of ["chartContextCheck", "contextCheck"]) {
     if (key in dashboard) out[key] = pick(dashboard[key], CONTEXT_KEYS);
   }
@@ -76,12 +86,12 @@ const slimDashboard = (dashboard) => {
 
 export function toClientResponse(response) {
   if (!isObject(response)) return response;
-  const out = pick(response, RESPONSE_KEYS);
+  const out = withoutWorkings(pick(response, RESPONSE_KEYS));
   for (const key of ["chartContextCheck", "contextCheck", "chartContext"]) {
     if (key in response) out[key] = pick(response[key], CONTEXT_KEYS);
   }
   if ("chartDetection" in response) out.chartDetection = pick(response.chartDetection, DETECTION_KEYS);
-  if ("finalFeedback" in response) out.finalFeedback = pick(response.finalFeedback, [...SCORE_KEYS, ...FEEDBACK_KEYS, "analysis"]);
+  if ("finalFeedback" in response) out.finalFeedback = withoutWorkings(pick(response.finalFeedback, [...SCORE_KEYS, ...FEEDBACK_KEYS, "analysis"]));
   for (const key of ["dashboard", "dashboardFeedback", "dashboardCards"]) {
     if (key in response) out[key] = slimDashboard(response[key]);
   }
@@ -98,5 +108,6 @@ export function toJournalRecord(record) {
   ]);
   if ("chartDetection" in record) out.chartDetection = pick(record.chartDetection, DETECTION_KEYS);
   if ("dashboard" in record) out.dashboard = slimDashboard(record.dashboard);
+  withoutWorkings(out);
   return out;
 }
