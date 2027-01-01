@@ -1359,6 +1359,18 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
         : `Stop loss: about ${fmtPrice(planStop)}, past the entry zone, normal candle moves${
             planStopInfo.spread > 0 ? " and the spread" : ""
           }.`;
+    // Say when a backup is taken, but only where the stop before it is hit first. With a shared stop the
+    // earlier trade would still be open when price reaches the backup, so nothing is said.
+    const backupWhen = backupPlans
+      .map((b, i) => ({
+        order: b.order,
+        entry: b.center,
+        before: i === 0
+          ? { order: 1, stop: planStopInfo.price }
+          : { order: backupPlans[i - 1].order, stop: backupPlans[i - 1].stopInfo.price },
+      }))
+      .filter((b) => (isSell ? b.before.stop < b.entry : b.before.stop > b.entry))
+      .map((b, i) => `Entry ${b.order} is ${i === 0 ? "your backup" : "the next backup"}: take it only if Entry ${b.before.order} is stopped out.`);
     // With a backup entry, name which entry each stop belongs to.
     const stopTextAll = backupPlans.length
       ? [
@@ -1370,6 +1382,7 @@ export function assessTradePillars({ facts = {}, area = null, hasValidatedArea =
                 }.`
               : `Entry ${b.order} stop loss: about ${fmtPrice(b.stopInfo.price)}, past the entry zone.`
           ),
+          ...backupWhen,
         ].join(" ")
       : stopText;
     const review = hasPlan && dir && center !== null;
