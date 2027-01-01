@@ -56,7 +56,7 @@ export function createAiCallGuard(caps=AI_CALL_CAPS) {
   };
 }
 export function aiTimeoutMs(label) {
-  if (label==="chart_validation") return 15000;
+  if (label==="chart_validation") return 30000;
   if (label==="full_visual_review") return 25000;
   return 20000;
 }

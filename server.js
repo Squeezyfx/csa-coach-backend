@@ -134,7 +134,9 @@ const CLAUDE_MODEL = process.env.CLAUDE_MODEL || "claude-sonnet-5";
 // Optional faster settings for the two slowest steps (the first chart read and the full visual
 // review). Unset, both use CLAUDE_MODEL and the same token budget as before. Test any change on
 // the 16-chart benchmark before using it for customers.
-const CHART_VALIDATION_MODEL = process.env.CHART_VALIDATION_MODEL || "claude-haiku-4-5";
+// The first read takes the price off the chart, so it stays on the main model: a smaller model
+// read a drawn line's price tag as the current price on 4 of the 16 benchmark charts.
+const CHART_VALIDATION_MODEL = process.env.CHART_VALIDATION_MODEL || CLAUDE_MODEL;
 const CHART_VALIDATION_OPENAI_MODEL = process.env.CHART_VALIDATION_OPENAI_MODEL || "gpt-4.1-mini";
 // The detection schema is ~45 fields plus axis arrays, so a 750-token cap
 // truncated the first response and forced a second ~9s call (16.5s total in
