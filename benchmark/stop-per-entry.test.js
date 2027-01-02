@@ -165,3 +165,28 @@ test("when both entries share one stop, the idea is cancelled in one sentence", 
   assert.match(next.cancel, /^If a candle closes above 1\.07\d+, this sell idea is wrong\./);
   assert.doesNotMatch(next.cancel, /Entry 2 is wrong/);
 });
+
+test("the review says when the backup is taken, if the first stop is hit before it", () => {
+  const { next } = assess(gbpusd(), entry1);
+  assert.match(next.exit, /Entry 2 is your backup: take it only if Entry 1 is stopped out\./);
+});
+
+test("with one shared stop the backup is not described as coming after a stop-out", () => {
+  const facts = {
+    instrument: "EURUSD",
+    direction: "bearish",
+    analysisType: "pre-trade",
+    trade: { visible: false },
+    executedOrder: null,
+    risk: {},
+    volatility: { avgRange: 0.0015 },
+    activeEntryAreas: [
+      { direction: "sell", authoritativeCenter: 1.07316 },
+      { direction: "sell", authoritativeCenter: 1.07371 },
+    ],
+    selectorDiagnostics: levels([1.07316, 1.07633, 1.06674]),
+  };
+  const { next } = assess(facts, { direction: "sell", authoritativeCenter: 1.07316, zoneLow: 1.07316, zoneHigh: 1.07316 });
+  assert.match(next.exit, /Entry 2 stop loss/);
+  assert.doesNotMatch(next.exit, /stopped out/);
+});
